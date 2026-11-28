@@ -357,3 +357,29 @@ Cloud Build. It also failed alone. Moving HTTP handler selection outside
 the asynchronous wrapper lets the upstream execution scope heap-pin the
 chosen handler directly. The unmodified test passed on the default stack;
 routing policy, retry budgets, timeouts and thread stack settings were kept.
+
+The release-dependencies App test binary passed 637 distinct targeted cases
+on the default test-thread stack across the run and two isolated rechecks of
+the 24 MiB real-time upload case. That case hit its 1.5-second opening budget
+under concurrent compilation; both runs with compilation suspended passed
+with the original budget and payload. Five opt-in cases were skipped. All 23
+protocol regressions from the 22-item manifest passed. The isolated recovery
+harness passed 77 cases, excluding the live-profile preview; upstream's
+unmodified recovery implementation failed the five added boundary fixtures.
+The Credits harness passed 30 cases; Python repair tests passed 13. Also
+passed: 2,510 frontend cases, 24 builder and workflow tests, locale validation
+and the isolated Chromium platform sorting smoke test.
+
+The Intel App was built locally from `40760570721ab4702d56543624806ee9bcab5f46`.
+The installed bundle reports v1.5.3, has one thin x86_64 executable, passes
+strict ad-hoc signature verification, and contains the 21 configured bundle
+resources. Its main executable SHA-256 is
+`3358d98689bc3ce1aa587280e7a76fa734dd094f5616c1a58edbb0c713f14a08`.
+It launched from Applications and rendered its dashboard and navigation.
+Before/after checks matched existing account identities, selections, API
+settings and preferences, and found no missing thread IDs or session files.
+
+After launch verification the previous v1.5.1 bundle and duplicate v1.5.3
+bundle (328 MiB together) were removed. Project Rust intermediates reached
+4.0 GiB, npm dependencies 225 MiB and frontend output 19 MiB before cleanup;
+the project's generated schemas and build scratch were also removed.
