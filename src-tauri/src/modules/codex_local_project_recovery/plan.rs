@@ -130,18 +130,7 @@ fn root_set(value: &Value) -> HashSet<String> {
         .collect()
 }
 
-fn cloud(value: &Value) -> bool {
-    [
-        "codex.chatGptBacking",
-        "codex.chatGptBackingCreation",
-        "codex.retiredChatGptBacking",
-        "chatGptBacking",
-        "chatGptBackingCreation",
-        "retiredChatGptBacking",
-    ]
-    .iter()
-    .any(|key| value.get(*key).is_some_and(|v| !v.is_null()))
-}
+use crate::modules::ssh_server_identity::cloud_project as cloud;
 
 fn cloud_root(path: &str) -> bool {
     path_key(path)
@@ -152,6 +141,17 @@ fn cloud_root(path: &str) -> bool {
 fn projectless(state: &Value) -> HashSet<String> {
     let mut result = ids(&state["projectless-thread-ids"]);
     result.extend(object(&state["thread-projectless-output-directories"]).into_keys());
+    if let Some(map) = state.as_object() {
+        for (key, value) in map {
+            if key.starts_with("electron-owner-value:projectless-thread-ids:") {
+                result.extend(ids(value));
+            } else if key
+                .starts_with("electron-owner-value:thread-projectless-output-directories:")
+            {
+                result.extend(object(value).into_keys());
+            }
+        }
+    }
     result
 }
 
@@ -329,7 +329,32 @@ fn scan_impl(
 ) -> Result<Plan, String> {
     check()?;
     let before_bytes = read_bytes(&home.join(STATE))?;
-    let before = decode(before_bytes.as_deref())?;
+    let mut before = decode(before_bytes.as_deref())?;
+    use crate::modules::ssh_server_desktop_state as desktop_state;
+    let sqlite = desktop_state::load_optional_sqlite_state(home)?;
+    if let Some(mut sqlite_state) = sqlite.clone() {
+        if sqlite_state.get("local-projects").is_some()
+            || crate::modules::ssh_server_identity::has_scoped_owner_state(&sqlite_state)
+        {
+            let owner = crate::modules::ssh_server_identity::renderer_owner(&sqlite_state)
+                .unwrap_or(crate::modules::ssh_server_identity::SIGNED_OUT_OWNER)
+                .to_owned();
+            crate::modules::ssh_server_identity::inherit_scoped_owner_local_state(
+                &mut sqlite_state,
+                &owner,
+                home,
+            );
+            if let (Some(before_map), Some(sqlite_map)) =
+                (before.as_object_mut(), sqlite_state.as_object())
+            {
+                for (key, value) in sqlite_map {
+                    if desktop_state::project_key(key) {
+                        before_map.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+    }
     for key in ["local-projects", MAP, ASSIGN, HOSTS, MIGRATION] {
         if before.get(key).is_some_and(|value| !value.is_object()) {
             return Err("CODEX_PROJECT_SCHEMA_UNSUPPORTED".into());
@@ -358,14 +383,21 @@ fn scan_impl(
     let mut mapping = object(&before[MAP][&host]);
     let old_mapping = object(&old[MAP][&old_host]);
     let old_projects = object(&old["local-projects"]);
-    let pending = object(&before["app-server-pending-project-deletions-by-host"][&host]);
-    let mut blocked: HashSet<String> = pending.keys().cloned().collect();
-    blocked.extend(
-        pending
-            .values()
-            .filter_map(|v| v["projectId"].as_str())
-            .map(str::to_string),
-    );
+    let mut blocked = HashSet::new();
+    for state in std::iter::once(&before).chain(sqlite.as_ref()) {
+        for (key, value) in state.as_object().into_iter().flatten() {
+            if key == "app-server-pending-project-deletions-by-host"
+                || key.starts_with("electron-owner-value:app-server-pending-project-deletions-by-host:")
+            {
+                for (id, deletion) in value[&host].as_object().into_iter().flatten() {
+                    blocked.insert(id.as_str());
+                    if let Some(id) = deletion["projectId"].as_str() {
+                        blocked.insert(id);
+                    }
+                }
+            }
+        }
+    }
     let mut allowed: BTreeMap<String, String> = BTreeMap::new();
     let mut counts = Counts::default();
     for project in &db_projects {
@@ -375,6 +407,13 @@ fn scan_impl(
             .iter()
             .filter(|(id, v)| v.as_str() == Some(&project.id) && saved.contains_key(*id))
             .map(|(id, _)| id.clone())
+            .chain(
+                (!mapping.contains_key(&project.id)
+                    && saved
+                        .get(&project.id)
+                        .is_some_and(|p| !roots.is_empty() && root_set(&p["rootPaths"]) == roots))
+                .then(|| project.id.clone()),
+            )
             .collect();
         let by_roots: Vec<_> = saved
             .iter()
@@ -397,6 +436,13 @@ fn scan_impl(
                         .is_some_and(|p| !cloud(p) && root_set(&p["rootPaths"]) == roots)
             })
             .map(|(id, _)| id.clone())
+            .chain(
+                (!old_mapping.contains_key(&project.id)
+                    && old_projects
+                        .get(&project.id)
+                        .is_some_and(|p| !cloud(p) && root_set(&p["rootPaths"]) == roots))
+                .then(|| project.id.clone()),
+            )
             .collect();
         let legacy = current
             .or_else(|| {
@@ -429,8 +475,8 @@ fn scan_impl(
                     p.id != project.id
                         && p.roots.iter().map(|p| path_key(p)).collect::<HashSet<_>>() == roots
                 }));
-        if blocked.contains(&project.id)
-            || blocked.contains(legacy)
+        if blocked.contains(project.id.as_str())
+            || blocked.contains(legacy.as_str())
             || ambiguous
             || cloud(&project.metadata)
             || current.and_then(|id| saved.get(id)).is_some_and(cloud)
@@ -485,7 +531,10 @@ fn scan_impl(
     }
     let mut assignments = object(&before[ASSIGN]);
     let mut hosts = object(&before[HOSTS]);
-    let current_projectless = projectless(&before);
+    let mut current_projectless = projectless(&before);
+    if let Some(state) = &sqlite {
+        current_projectless.extend(projectless(state));
+    }
     let old_projectless = projectless(&old);
     let mut preserved_projectless = ids(&before["projectless-thread-ids"]);
     let mut desired = HashMap::new();
@@ -511,10 +560,26 @@ fn scan_impl(
             if assignment["projectKind"] != "local" {
                 continue;
             }
-            assignment["projectId"]
+            let assigned_pid = assignment["projectId"]
                 .as_str()
                 .filter(|id| allowed.contains_key(*id))
-                .map(str::to_string)
+                .map(str::to_string);
+            if let Some(server) = &thread.project {
+                if assigned_pid
+                    .as_ref()
+                    .is_some_and(|id| allowed.get(id) == Some(server))
+                {
+                    assigned_pid
+                } else {
+                    allowed
+                        .iter()
+                        .find(|(_, s)| *s == server)
+                        .map(|(id, _)| id.clone())
+                        .or(assigned_pid)
+                }
+            } else {
+                assigned_pid
+            }
         } else if let Some(server) = &thread.project {
             allowed
                 .iter()
@@ -691,7 +756,9 @@ fn scan_impl(
             rows,
         });
     }
+    let sqlite_settings = sqlite.map(|state| desktop_state::ProjectSettingsPatch::plan(home, state, &before, &after));
     Ok(Plan {
+        sqlite_settings,
         quick,
         home: home.to_path_buf(),
         before_bytes,

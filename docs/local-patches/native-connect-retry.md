@@ -199,3 +199,28 @@ event. The transport and vendor implementations required no changes.
 The local `scripts/verify-native-connect-retry.sh` passed all 18 cases,
 including two failed TLS handshakes followed by one POST, cancellation during
 setup, and an EOF after dispatch without a second POST.
+
+## Upstream v1.5.3 review (2026-11-29)
+
+At `0bf3578b`, upstream tracks progress while sending native request bodies
+of at least 8 MiB. Its wrapper can clone a request and reissue it on an HTTP/2
+`REFUSED_STREAM` or `GOAWAY(NO_ERROR)`. For setup-only requests, the wrapper
+now consults the same client and request policy as reqwest's automatic replay
+fence. It tracks upload progress and dispatches once. Other clients retain
+upstream NACK recovery. The check applies to a validated plaintext fallback
+as well as to the initial send.
+
+System proxy discovery now reuses a cached route or falls back to direct when
+discovery is unavailable. It runs before connection setup. The Native HTTP
+builder still installs one setup hook, with three attempts and 200/400 ms
+waits under one deadline, ending before the sender takes the body.
+Upstream overload recovery, encoding rejection handling and safe WebSocket
+fallback operate at the request layer. Native WorkBuddy delegation uses its
+own transport.
+
+The local verifier passed all 18 setup cases. An isolated build of the
+production upload and deadline modules passed all 11 related tests. The
+loopback TLS peer counted one protected 8 MiB POST on either H2 rejection;
+an unprotected client using the same hostname retried once and succeeded.
+The three timer-only upload tests use Tokio's test clock so the cost of
+creating their synthetic bodies and clients cannot exhaust the test window.

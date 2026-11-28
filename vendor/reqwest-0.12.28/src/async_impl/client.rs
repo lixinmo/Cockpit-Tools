@@ -1060,6 +1060,8 @@ impl ClientBuilder {
         Ok(Client {
             inner: Arc::new(ClientRef {
                 accepts: config.accepts,
+                #[cfg(feature = "cockpit-connect-retry")]
+                cockpit_setup_only: config.cockpit_connect_retry.is_some(),
                 #[cfg(feature = "cookies")]
                 cookie_store: config.cookie_store.clone(),
                 // Use match instead of map since config is partially moved,
@@ -2490,6 +2492,20 @@ impl Default for Client {
 }
 
 impl Client {
+    /// Whether this client's setup-only policy forbids replay of this request.
+    #[cfg(feature = "cockpit-connect-retry")]
+    #[doc(hidden)]
+    pub fn cockpit_setup_only(&self, request: &Request) -> bool {
+        self.inner.cockpit_setup_only
+            && !self.inner.headers.contains_key(http::header::UPGRADE)
+            && crate::retry::cockpit_setup_only_target(
+                Some(request.url().scheme()),
+                request.url().host_str(),
+                request.method(),
+                request.headers(),
+            )
+    }
+
     /// Constructs a new `Client`.
     ///
     /// # Panics
@@ -2930,6 +2946,8 @@ type LayeredFuture<T> = <LayeredService<T> as Service<http::Request<Body>>>::Fut
 
 struct ClientRef {
     accepts: Accepts,
+    #[cfg(feature = "cockpit-connect-retry")]
+    cockpit_setup_only: bool,
     #[cfg(feature = "cookies")]
     cookie_store: Option<Arc<dyn cookie::CookieStore>>,
     headers: HeaderMap,

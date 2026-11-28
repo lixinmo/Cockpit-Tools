@@ -29,6 +29,37 @@ The fork preserves the operation deadlines and the recovery path on timeout.
 - Account-state preparation precedes the generic project planner. A later
   deferred maintenance result does not undo its already committed account state.
 
+## Upstream v1.5.3 review (2026-11-29)
+
+Upstream `0bf3578b` reads owner-scoped workspace metadata in SQLite and
+JSON, preserves separate native project IDs for folders shared by two
+projects, and uses the thread database to resolve stale assignments.
+The fork uses those implementations and keeps its existing launch deadlines
+and legacy saved-ID fallback for slow scans.
+
+The first merged storage path failed three temporary-profile cases. It
+copied an unrelated SQLite setting into the JSON file, accepted an assignment
+changed after the scan, and left an owner-scoped assignment after undo.
+The repair now overlays only project fields, rechecks its SQLite inputs
+inside the write transaction, and journals the exact changed top-level and
+owner-scoped settings. Recovery only restores settings that still match the
+repair's output. Plans from earlier fork versions have no SQLite settings
+writes to undo.
+
+A pending deletion in either state store blocks restoration of that project
+for the same local host, including owner-scoped records. Those markers stay
+in their original store. When switching owners, each owner keeps its marked
+cloud projects, nonlocal thread assignments and foreign hosts. The upstream
+merge still transfers local partitions and their workspace preferences.
+
+The isolated release suite passed 77 cases with the opt-in live profile
+preview skipped. Coverage includes concurrent edits, crash recovery, pending
+deletions, mixed local/cloud/remote owner scopes, large source and backup
+files, a 3,500-thread account round trip, SQLite deadlines and interruption.
+The 13 Python repair tests and four upstream Desktop activity tests also
+passed. The activity probe permits auto-switch evaluation after a terminal
+system error when no active or unconfirmed turn remains.
+
 ## Upstream v1.5.1 review (2026-11-26)
 
 Upstream `20dce1be` supplies both pieces of SSH switching that the fork

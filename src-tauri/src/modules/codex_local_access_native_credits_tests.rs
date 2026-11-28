@@ -75,6 +75,32 @@ async fn native_credits_complete_pool_preserves_paused_and_excluded_evidence() {
 }
 
 #[tokio::test]
+async fn native_credits_linked_workbuddy_balance_is_outside_the_subscription_pool() {
+    let subscription = account(0.0);
+    // A linked WorkBuddy account can still have a legacy Codex quota in storage.
+    let mut linked = account(100.0);
+    linked.auth_mode = CodexAuthMode::Apikey;
+    linked.api_credential_kind = Some(codex_account::WORKBUDDY_ACP_PROVIDER_KIND.into());
+    linked.api_credential_ref = Some("synthetic-workbuddy-source".into());
+    linked.api_base_url = Some(codex_account::WORKBUDDY_ACP_BASE_URL.into());
+    let accounts = [subscription.clone(), linked.clone()];
+    let mut host = host(Policy::PreferRegular, &accounts);
+    host.collection_override.as_mut().unwrap()
+        .account_credits_allowed.insert(linked.id.clone(), false);
+    let collection = host.collection().await.unwrap();
+    let pool = native_credits_pool(&host, &collection, collection.account_ids.clone(), &accounts)
+        .await.unwrap();
+    assert!(pool.all_exhausted());
+    assert_eq!(pool.code(&subscription.id, false), None);
+    let mut route = native_workbuddy::route(
+        &linked, codex_account::WORKBUDDY_ACP_BASE_URL, "workbuddy-default".into(), None,
+    ).unwrap();
+    assert!(route.quota_identity.is_none());
+    native_attach_credits_guard(&pool, &mut route).unwrap();
+    route.send_guard.unwrap().check().unwrap();
+}
+
+#[tokio::test]
 async fn native_credits_image_pool_does_not_expand_to_conversation_catalog() {
     let image = account(0.0);
     let text = account(50.0);

@@ -315,3 +315,38 @@ The build verified the embedded frontend and cleaned its intermediate files
 (target reached 4.1 GiB, npm dependencies 226 MiB and frontend output 19 MiB).
 The installed App was still v1.4.2 after verification. This build was staged
 without installing or launching it.
+
+## Upstream v1.5.3 integration (2026-11-29)
+
+The source baseline is upstream main at `0bf3578b`, 29 commits after the
+v1.5.1 baseline. It includes the v1.5.2 and v1.5.3 releases and subsequent
+main-branch changes. Both the latest published release and the upstream
+package version are v1.5.3. The v1.5.4 tag points to an earlier ancestor of
+the published v1.5.3 release.
+
+The upstream key-vault UI tests now supply the Gemini model predicate. The
+upstream archive-migration test uses fresh timestamps for recent fixture
+rows. Both files are used verbatim, retiring the two v1.5.1 fixture fixes.
+The API Service view includes upstream's connection-test dialog and the
+fork's OpenAI Credits controls. Linked WorkBuddy credit balances use upstream
+display and refresh; OpenAI subscription spending is still checked against
+the actual credential on the outgoing request.
+
+The upstream large-upload progress timer remains in use. Its HTTP/2
+refusal handling introduced an explicit replay path beyond reqwest's normal
+policy. For protected ChatGPT HTTP requests the adapter now checks the same
+client/request predicate as reqwest and sends the tracked body once. Other
+hosts retain upstream recovery. In loopback tests, both a refused stream and
+a GOAWAY caused exactly one protected POST. The 18 setup-only tests and all
+11 upload/timer tests passed locally.
+
+The fork retains its bounded project scan and saved-ID fallback. For the new
+Desktop SQLite recovery path, it validates the planned project settings at
+commit, records only project changes for rollback, and keeps account-private
+settings out of JSON repair backups. The upstream idle probe also treats a
+terminal system error as idle; busy and unknown activity still defer switching.
+The upstream owner-partition merge still shares local workspace state. On the
+new switch path the fork preserves each destination's cloud and nonlocal
+project references instead of copying them across accounts. Pending deletions
+from either settings store continue to protect their projects, including
+when the SQLite store contains only a deletion record.

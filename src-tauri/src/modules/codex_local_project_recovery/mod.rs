@@ -53,6 +53,8 @@ pub(super) struct Plan {
     before_backup: Option<Vec<u8>>,
     before: Value,
     after: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sqlite_settings: Option<crate::modules::ssh_server_desktop_state::ProjectSettingsPatch>,
     // The project registry must still be identical when the transaction begins.
     project_fingerprint: String,
     primary: PathBuf,
@@ -63,6 +65,7 @@ pub(super) struct Plan {
 impl Plan {
     pub fn changed(&self) -> bool {
         self.before != self.after || self.databases.iter().any(|db| !db.rows.is_empty())
+            || self.sqlite_settings.as_ref().is_some_and(|settings| settings.changed())
     }
 
     pub fn state_changes(&self) -> usize {

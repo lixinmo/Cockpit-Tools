@@ -773,3 +773,218 @@ fn check_full_visibility_history_preflight(duplicate_ordinal: bool) {
     assert_eq!(fs::read_to_string(&rollout).unwrap(), contents);
     assert!(full.backup_dirs.len() >= 2);
 }
+
+#[test]
+fn quick_projects_preserve_distinct_native_partitions_from_sqlite_global_state_over_stale_json() {
+    let f = Fixture::new();
+    let root_b = f.home().join("PartitionB");
+    fs::create_dir(&root_b).unwrap();
+    let root_b_str = root_b.to_string_lossy().into_owned();
+    f.db()
+        .execute_batch(
+            "INSERT INTO projects VALUES('partition-b','Partition B','{}',30,40);
+             INSERT INTO projects VALUES('partition-c','Partition C','{}',50,60);",
+        )
+        .unwrap();
+    f.db()
+        .execute("INSERT INTO project_roots VALUES('partition-b',?1,0)", [&root_b_str])
+        .unwrap();
+    // partition-c shares f.root with 'server' (default "Project") and uses its native ID without a MAP entry.
+    f.db()
+        .execute("INSERT INTO project_roots VALUES('partition-c',?1,0)", [&f.root])
+        .unwrap();
+    f.db()
+        .execute(
+            "UPDATE threads SET cwd=?1, project_id='partition-b' WHERE id='chat'",
+            [&root_b_str],
+        )
+        .unwrap();
+    f.db()
+        .execute(
+            "UPDATE threads SET project_id='partition-c' WHERE id='archived'",
+            [],
+        )
+        .unwrap();
+
+    // Stale .codex-global-state.json still maps both threads to the default project 'server'.
+    let host = host_key(&f.state(), f.home());
+    let stale_json = json!({
+        "local-projects": {
+            "server": {"id": "server", "name": "Project", "rootPaths": [f.root]}
+        },
+        MAP: {&host: {"server": "server"}},
+        ASSIGN: {
+            "chat": {"projectKind": "local", "projectId": "server"},
+            "archived": {"projectKind": "local", "projectId": "server"}
+        },
+        HOSTS: {"chat": "local", "archived": "local"},
+        "project-order": ["server"]
+    });
+    f.set(&stale_json);
+
+    // Live .codex-global-state.sqlite has the newly created native partitions.
+    let owner = "778c9793a8eb8bb524148367763e9100e4f4403284f0791c8fbcb1f047314e55";
+    let _sqlite = crate::modules::ssh_server_desktop_state::desktop_settings_fixture(
+        f.home(),
+        &[
+            ("electron-renderer-content-owner", json!(owner)),
+            (
+                "local-projects",
+                json!({
+                    "server": {"id": "server", "name": "Project", "rootPaths": [f.root]},
+                    "partition-b": {"id": "partition-b", "name": "Partition B", "rootPaths": [root_b_str]},
+                    "partition-c": {"id": "partition-c", "name": "Partition C", "rootPaths": [f.root]}
+                }),
+            ),
+            (MAP, json!({&host: {"server": "server"}})),
+            (
+                ASSIGN,
+                json!({
+                    "chat": {"projectKind": "local", "projectId": "partition-b"},
+                    "archived": {"projectKind": "local", "projectId": "partition-c"}
+                }),
+            ),
+            (HOSTS, json!({"chat": "local", "archived": "local"})),
+            ("project-order", json!(["partition-b", "partition-c", "server"])),
+        ],
+    );
+
+    let plan = scan_for_repair(f.home(), None, true).unwrap().unwrap();
+    assert_eq!(plan.after[ASSIGN]["chat"]["projectId"], "partition-b");
+    assert_eq!(plan.after[ASSIGN]["archived"]["projectId"], "partition-c");
+    assert_eq!(f.project("chat").as_deref(), Some("partition-b"));
+    assert_eq!(f.project("archived").as_deref(), Some("partition-c"));
+}
+
+#[test]
+fn sqlite_project_repair_keeps_private_settings_in_their_original_store() {
+    let f = Fixture::new();
+    let db = crate::modules::ssh_server_desktop_state::desktop_settings_fixture(
+        f.home(),
+        &[
+            ("local-projects", json!({})),
+            ("unrelated", json!("sqlite-only-fixture")),
+            (
+                "electron-owner-atoms:other",
+                json!({"private": "sqlite-only-fixture"}),
+            ),
+        ],
+    );
+    let plan = f.scan();
+    let backup = f.apply(&plan);
+    for file in [
+        f.home().join(STATE),
+        f.home().join(format!("{STATE}.bak")),
+        backup.join("project-recovery-plan.json"),
+    ] {
+        assert!(!fs::read_to_string(file)
+            .unwrap()
+            .contains("sqlite-only-fixture"));
+    }
+    assert_eq!(f.state()["unrelated"], json!({"keep":true}));
+    assert_eq!(
+        db.query_row(
+            "SELECT value FROM settings WHERE key='unrelated'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "\"sqlite-only-fixture\""
+    );
+}
+
+#[test]
+fn sqlite_project_repair_rejects_a_newer_assignment_before_any_write() {
+    let f = Fixture::new();
+    let before = f.state();
+    let db = crate::modules::ssh_server_desktop_state::desktop_settings_fixture(
+        f.home(),
+        &[("local-projects", json!({})), (ASSIGN, json!({}))],
+    );
+    let plan = f.scan();
+    let newer = json!({"chat":{"projectKind":"remote","projectId":"newer"}}).to_string();
+    db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        (&newer, ASSIGN),
+    )
+    .unwrap();
+    assert!(apply(&plan, &f.home().join("backup"))
+        .unwrap_err()
+        .contains("CODEX_PROJECT_CHANGED"));
+    assert_eq!(
+        db.query_row("SELECT value FROM settings WHERE key=?1", [ASSIGN], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap(),
+        newer
+    );
+    assert_eq!(f.state(), before);
+    assert!(f.project("chat").is_none());
+}
+
+#[test]
+fn crash_recovery_undoes_owner_scoped_sqlite_changes_and_preserves_newer_settings() {
+    let f = Fixture::new();
+    let scoped = crate::modules::ssh_server_identity::scoped_owner_value_key(ASSIGN, "a");
+    let db = crate::modules::ssh_server_desktop_state::desktop_settings_fixture(
+        f.home(),
+        &[
+            ("electron-renderer-content-owner", json!("a")),
+            ("local-projects", json!({})),
+            (ASSIGN, json!({})),
+            (&scoped, json!({})),
+        ],
+    );
+    let plan = f.scan();
+    let backup = f.apply(&plan);
+    let setting = |key: &str| -> Value {
+        let value: String = db
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        serde_json::from_str(&value).unwrap()
+    };
+    assert_eq!(setting(&scoped)["chat"]["projectId"], "server");
+    let newer = json!({"chat":{"projectKind":"remote","projectId":"newer"}});
+    db.execute(
+        "UPDATE settings SET value=?1 WHERE key=?2",
+        (newer.to_string(), ASSIGN),
+    )
+    .unwrap();
+    atomic_value(&f.home().join(JOURNAL), &backup).unwrap();
+    recover_pending(f.home()).unwrap();
+    assert_eq!(setting(&scoped), json!({}));
+    assert_eq!(setting(ASSIGN), newer);
+}
+
+#[test]
+fn pending_deletions_in_either_store_protect_projects_without_other_sqlite_settings() {
+    let pending = "app-server-pending-project-deletions-by-host";
+    let scoped = crate::modules::ssh_server_identity::scoped_owner_value_key(pending, "a");
+    for (sqlite_key, sqlite_id, legacy_id) in [
+        (pending, "server", None),
+        (scoped.as_str(), "server", None),
+        (pending, "other", Some("server")),
+    ] {
+        let f = Fixture::new();
+        let mut before = f.state();
+        let host = host_key(&before, f.home());
+        if let Some(id) = legacy_id {
+            before[pending] = json!({&host: {"legacy": {"projectId": id}}});
+            f.set(&before);
+        }
+        let _sqlite = crate::modules::ssh_server_desktop_state::desktop_settings_fixture(
+            f.home(),
+            &[(
+                sqlite_key,
+                json!({&host: {"native": {"projectId": sqlite_id}}}),
+            )],
+        );
+        let plan = f.scan();
+        assert!(plan.after["local-projects"]["server"].is_null());
+        assert!(plan.after[ASSIGN]["chat"].is_null());
+        assert_eq!(plan.after.get(pending), before.get(pending));
+        assert!(plan.after.get(&scoped).is_none());
+    }
+}

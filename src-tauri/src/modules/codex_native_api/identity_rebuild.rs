@@ -1088,7 +1088,18 @@ impl IdentityStore {
             std::borrow::Cow::Owned(replay) => (replay, Some(Arc::new(transcript))),
         };
         let mut upstream_headers = headers.clone();
-        let mut upstream_body = body.clone();
+        let mut upstream_body = match body.as_object() {
+            Some(fields) => {
+                let mut copy = serde_json::Map::with_capacity(fields.len());
+                for (key, value) in fields {
+                    if key != "input" {
+                        copy.insert(key.clone(), value.clone());
+                    }
+                }
+                Value::Object(copy)
+            }
+            None => body.clone(),
+        };
         if !context.portable_body {
             for item in &mut fresh_input {
                 item.as_object_mut().unwrap().remove("id");
@@ -1302,6 +1313,24 @@ fn evict_hot_cache(transaction: &Transaction<'_>) -> Result<(), ServiceError> {
 impl RequestIdentity {
     pub(crate) fn requires_forwarding_account_pin(&self) -> bool {
         self.forwarding && !self.opaque.is_empty()
+    }
+
+    /// Every upstream reference in the request is detached from owner binding:
+    /// replayable encrypted content, or turn/parent anchors already detached
+    /// because the body carries the complete conversation inline. The durable
+    /// binding is advisory for such a body, and a 409 pin rejection may fall
+    /// back to another account instead of stranding the conversation.
+    pub(crate) fn replay_without_owner(&self) -> bool {
+        !self.requires_forwarding_account_pin()
+            && self.opaque.iter().all(|reference| {
+                reference.kind == "encrypted"
+                    || (reference.kind == "turn_state"
+                        && self
+                            .detached_turn_states
+                            .iter()
+                            .any(|detached| detached.digest == reference.digest))
+                    || (reference.kind == "parent_response" && self.detached_parent)
+            })
     }
 
     pub(crate) fn start_rebuild_generation(&mut self, plan: &Plan) {

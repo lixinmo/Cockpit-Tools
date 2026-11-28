@@ -104,7 +104,16 @@ export interface CodexLocalAccessModelPricing {
   priorityLongCachedInputUsdPerMillion?: number | null;
 }
 
+export interface CodexLocalAccessWorkbuddyDelegate {
+  providerAccountId: string;
+  modelId: string;
+  publicModel: string;
+  reasoningEffort: string;
+}
+
 export interface CodexLocalAccessApiKey {
+  /** Explicit fixed-source Native DelegateTool mode; absent means the existing routing path. */
+  workbuddyDelegate?: CodexLocalAccessWorkbuddyDelegate | null;
   id: string;
   label: string;
   key: string;
@@ -170,6 +179,8 @@ export interface CodexLocalAccessCollection {
   port: number;
   apiKey: string;
   apiKeys: CodexLocalAccessApiKey[];
+  /** Monotonic native-profile revocation tombstones; never clear in UI snapshots. */
+  workbuddyDelegateRevokedKeyIds?: string[];
   accountPools?: CodexLocalAccessAccountPool[];
   accessScope: CodexLocalAccessScope;
   clientBaseUrlHost: CodexLocalAccessClientBaseUrlHost;
@@ -196,6 +207,7 @@ export interface CodexLocalAccessCollection {
   customRoutingRules: CodexLocalAccessCustomRoutingRule[];
   accountModelRules: CodexLocalAccessAccountModelRule[];
   accountQuotaFloors?: Record<string, number>;
+  accountConcurrencyLimits?: Record<string, number>;
   modelAliases: CodexLocalAccessModelAlias[];
   modelPricingVersion: number;
   modelPricings: CodexLocalAccessModelPricing[];
@@ -435,6 +447,24 @@ export interface CodexServiceTierAdaptation {
   reason: 'official_default_only';
 }
 
+export interface CodexHistoryShape {
+  inputItems: number;
+  messages: number;
+  toolCalls: number;
+  toolOutputs: number;
+  compactionItems: number;
+  hasPreviousResponse: boolean;
+  hasCompactionControl: boolean;
+}
+
+export interface CodexResponsesHistoryRejection {
+  client: CodexHistoryShape;
+  upstream: CodexHistoryShape;
+  compactionRequest: boolean;
+  rebuiltHistory: boolean;
+  recoveredContinuation: boolean;
+}
+
 export interface CodexLocalAccessRequestAttempt {
   imageRequest?: {
     requestedModel?: string;
@@ -450,6 +480,7 @@ export interface CodexLocalAccessRequestAttempt {
     instructionsBytes: number;
   } | null;
   overloadRetry?: { retry: number; waitMs: number; recoveryMs: number } | null;
+  responsesHistoryRejection?: CodexResponsesHistoryRejection | null;
   serviceTierAdaptation?: CodexServiceTierAdaptation | null;
   authorizationRoute?: 'official' | 'local_gateway' | null;
   authorizationFallback?: CodexAuthorizationFallbackTrace | null;

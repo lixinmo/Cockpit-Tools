@@ -7,6 +7,10 @@ The archive exactly matches the original main workspace Cargo.lock checksum.
 
 An opt-in ClientBuilder hook passes the classifier and existing connect timeout to hyper-util. Its narrowly matching request scope cannot clone a body for automatic request replay. A hidden helper exposes only the private typed connection-timeout test; no string classification or transport replacement is used.
 
+`Client::cockpit_setup_only` exposes the same replay fence to the Native
+upload-progress adapter, which would otherwise clone large requests to retry
+an HTTP/2 NACK. It checks the client's opt-in and the outgoing request scope.
+
 The `cockpit-connect-retry` Cargo feature and per-client builder option default
 off. The host opts in only for HTTPS chatgpt.com HTTP contexts. It uses upstream
 Native OAuth's rustls + system root store for all protected HTTP authentication

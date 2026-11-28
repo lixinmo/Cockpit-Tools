@@ -221,6 +221,19 @@ impl Builder {
 
 type Req = http::Request<crate::async_impl::body::Body>;
 
+#[cfg(feature = "cockpit-connect-retry")]
+pub(crate) fn cockpit_setup_only_target(
+    scheme: Option<&str>,
+    host: Option<&str>,
+    method: &http::Method,
+    headers: &http::HeaderMap,
+) -> bool {
+    scheme == Some("https")
+        && host.is_some_and(|host| host.eq_ignore_ascii_case("chatgpt.com"))
+        && method != http::Method::CONNECT
+        && !headers.contains_key(http::header::UPGRADE)
+}
+
 impl<B> tower::retry::Policy<Req, http::Response<B>, crate::Error> for Policy {
     // TODO? backoff futures...
     type Future = std::future::Ready<()>;
@@ -253,10 +266,9 @@ impl<B> tower::retry::Policy<Req, http::Response<B>, crate::Error> for Policy {
 
     fn clone_request(&mut self, req: &Req) -> Option<Req> {
         #[cfg(feature = "cockpit-connect-retry")]
-        if self.cockpit_setup_only && req.uri().scheme_str() == Some("https")
-            && req.uri().host().is_some_and(|host| host.eq_ignore_ascii_case("chatgpt.com"))
-            && req.method() != http::Method::CONNECT && !req.headers().contains_key(http::header::UPGRADE)
-        {
+        if self.cockpit_setup_only && cockpit_setup_only_target(
+            req.uri().scheme_str(), req.uri().host(), req.method(), req.headers(),
+        ) {
             // Do not even clone the body: the local setup contract ends at the
             // first send, including protocol NACKs normally replayed by reqwest.
             return None;

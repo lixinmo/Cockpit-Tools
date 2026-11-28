@@ -5,6 +5,10 @@ mod native_zcode;
 #[path = "codex_local_access_native_workbuddy.rs"]
 mod native_workbuddy;
 
+#[cfg(test)]
+#[path = "codex_local_access_native_workbuddy_route_tests.rs"]
+mod native_workbuddy_route_tests;
+
 // Native provider selection, credentials and model catalogs. No legacy wire executor.
 
 fn native_is_chatgpt_plan_account(account: &CodexAccount) -> bool {
@@ -121,6 +125,16 @@ fn native_model_route_plan(
     key: Option<&CodexLocalAccessApiKey>,
     model: &str,
 ) -> Result<NativeModelRoutePlan, native_contract::ServiceError> {
+    if key.is_some_and(|key| key.workbuddy_delegate.is_some()) {
+        // A dedicated native actor owns its live ACP session. No generic
+        // route, auxiliary endpoint, WebSocket or rebuild may reinterpret it
+        // as a cloud text account or a member of another provider pool.
+        return Err(native_error(
+            400,
+            "workbuddy_delegate_http_only",
+            "This dedicated WorkBuddy key supports its HTTP Responses native-delegate profile only",
+        ));
+    }
     let mut plan = NativeModelRoutePlan {
         model: model.into(),
         full_model: model.into(),
@@ -756,6 +770,7 @@ async fn native_account_credentials(
                 headers = auth;
                 "https://chatgpt.com/backend-api/codex".to_string()
             } else if codex_account::is_workbuddy_upstream_provider(&account) {
+                native_workbuddy::validate_reference(&account)?;
                 let source = codex_account::workbuddy_upstream_account(&account)
                     .ok_or_else(|| "WorkBuddy account is unavailable".to_string())?;
                 if source.access_token.trim().is_empty()
@@ -836,6 +851,11 @@ async fn native_account_credentials(
 
 fn native_credential_error(error: &str) -> native_contract::ServiceError {
     match error {
+        "WORKBUDDY_INVALID_REFERENCE" => native_error(
+            400,
+            "invalid_workbuddy_account",
+            "WorkBuddy ACP requires a linked account with the native internal route",
+        ),
         "ZCODE_OAUTH_REAUTH_REQUIRED" => native_error(
             401,
             "zcode_oauth_reauthorization_required",
@@ -1471,10 +1491,12 @@ async fn native_select_route_once(
     native_filter_capability_backups(&collection, &plan, &request, &mut accounts)?;
     credits.mark_removed(&credits_before_capability, &accounts, "capability_policy");
     let credits_before_cooldown = accounts.iter().map(|a| a.id.clone()).collect::<Vec<_>>();
+    let had_compatible_candidates = !accounts.is_empty();
     // Quota reservation uses a separate coordinator lock. Resolve quota readiness
     // first, then combine it with in-memory cooldowns without nesting those locks.
     let mut reserved_owner_error = None;
     let mut pool_quota_floor_error = None;
+    let mut bound_quota_reserve_error = None;
     let quota_candidates: HashMap<_, _> = accounts
         .iter()
         .filter_map(|account| {
@@ -1485,7 +1507,9 @@ async fn native_select_route_once(
                 request.auxiliary.as_deref(),
                 request.image_input,
             )?;
+            let mut is_quota_reserved = false;
             if let Some(error) = native_pool_quota_floor_error(&collection, account, &upstream) {
+                is_quota_reserved = true;
                 if request.preferred_account_id.as_ref() == Some(&account.id) {
                     reserved_owner_error = Some(error.with_local_rejected_account(account.id.clone()));
                     return None;
@@ -1494,24 +1518,30 @@ async fn native_select_route_once(
             }
             let wait = native_model_quota_retry_wait(&collection, account, &upstream);
             if wait.is_none()
-                && request.preferred_account_id.as_ref() == Some(&account.id)
                 && !native_is_chatgpt_plan_account(account)
                 && (!native_is_reserve_model(&upstream)
                     || account.is_api_key_auth()
                     || account_has_gpt_reserve_entitlement(account))
             {
-                reserved_owner_error = quota_reserve_policy(&collection, &account.id)
+                let reserve_error = quota_reserve_policy(&collection, &account.id)
                     .and_then(|reserve| {
                         let runtime = quota_reserve_coordinator().lock().ok()?;
                         quota_reserve_admission_error(&reserve, account, runtime.accounts.get(&account.id))
-                    })
-                    .map(|error| error.with_local_rejected_account(account.id.clone()));
+                    });
+                if let Some(error) = reserve_error {
+                    is_quota_reserved = true;
+                    if request.preferred_account_id.as_ref() == Some(&account.id) {
+                        reserved_owner_error = Some(error.with_local_rejected_account(account.id.clone()));
+                    } else {
+                        bound_quota_reserve_error.get_or_insert(error);
+                    }
+                }
             }
             // Keep the mapped model even when a quota reset time is unknown.
             let snapshot_exhausted = !native_is_reserve_model(&upstream)
                 && !native_is_chatgpt_plan_account(account)
                 && native_host_quota_cooldown_active(&collection, account);
-            Some((account.id.clone(), (upstream, wait, snapshot_exhausted)))
+            Some((account.id.clone(), (upstream, wait, snapshot_exhausted, is_quota_reserved)))
         })
         .collect();
     // An eligible continuation owner can be temporarily protected by the local
@@ -1522,6 +1552,8 @@ async fn native_select_route_once(
     let mut closest_cooldown = None;
     let mut owner_quota_exhausted = false;
     let mut all_candidates_usage_exhausted = !accounts.is_empty();
+    let mut any_candidate_usage_exhausted = false;
+    let mut all_candidates_quota_reserved = !accounts.is_empty();
     let confirmed_quota_failover;
     {
         let cooldowns = host.cooldowns.lock().map_err(|_| {
@@ -1531,13 +1563,17 @@ async fn native_select_route_once(
             native_confirmed_quota_active(&cooldowns, id, &model, Instant::now())
         });
         accounts.retain(|account| {
-            let Some((upstream, quota_wait, snapshot_exhausted)) = quota_candidates.get(&account.id) else {
+            let Some((upstream, quota_wait, snapshot_exhausted, is_quota_reserved)) = quota_candidates.get(&account.id) else {
                 all_candidates_usage_exhausted = false;
+                all_candidates_quota_reserved = false;
                 return false;
             };
             let now = Instant::now();
             let confirmed_exhausted = native_confirmed_quota_active(&cooldowns, &account.id, upstream, now);
-            all_candidates_usage_exhausted &= *snapshot_exhausted || confirmed_exhausted;
+            let exhausted = *snapshot_exhausted || confirmed_exhausted;
+            all_candidates_usage_exhausted &= exhausted;
+            any_candidate_usage_exhausted |= exhausted;
+            all_candidates_quota_reserved &= *is_quota_reserved;
             let Some(quota_wait) = *quota_wait else {
                 return false;
             };
@@ -1605,6 +1641,14 @@ async fn native_select_route_once(
             }
             return Err(native_usage_exhausted_error(closest_cooldown));
         }
+        if all_candidates_quota_reserved
+            && request.preferred_account_id.is_none()
+            && request.capability_fallback_from.is_none()
+        {
+            if let Some(error) = bound_quota_reserve_error.or(pool_quota_floor_error) {
+                return Err(error);
+            }
+        }
         if request.capability_fallback_from.is_some() {
             return Err(native_error(
                 503,
@@ -1613,12 +1657,11 @@ async fn native_select_route_once(
             )
             .with_retry_after(closest_cooldown));
         }
-        return Err(native_error(
-            503,
-            "no_available_account",
-            "No compatible account is available for this model",
-        )
-        .with_retry_after(closest_cooldown));
+        return Err(native_no_available_account_error(
+            had_compatible_candidates,
+            closest_cooldown,
+            any_candidate_usage_exhausted,
+        ));
     }
     let routing_namespace = native_routing_namespace(
         caller,
@@ -1798,20 +1841,19 @@ async fn native_select_route_once(
                 }));
         }
         if accounts.is_empty() {
-            let error = if request.capability_fallback_from.is_some() {
-                native_error(
+            if request.capability_fallback_from.is_some() {
+                return Err(native_error(
                     503,
                     "capability_fallback_no_compatible_account",
                     "No compatible account is available within this API key's model scope",
                 )
-            } else {
-                native_error(
-                    503,
-                    "no_available_account",
-                    "No compatible account is available for this model",
-                )
-            };
-            return Err(error.with_retry_after(closest_cooldown));
+                .with_retry_after(closest_cooldown));
+            }
+            return Err(native_no_available_account_error(
+                true,
+                closest_cooldown,
+                false,
+            ));
         }
         // Each newly cooled candidate is removed once. Reuse the remaining
         // admission budget instead of granting another full wait per account.
@@ -1920,6 +1962,32 @@ async fn native_select_route_once(
 
 // Keep genuine service/model-scope failures separate from a pool whose
 // compatible credentials are positively known to have exhausted usage.
+fn native_no_available_account_error(
+    had_compatible_candidates: bool,
+    closest_cooldown: Option<Duration>,
+    any_candidate_usage_exhausted: bool,
+) -> native_contract::ServiceError {
+    let message = if had_compatible_candidates {
+        if let Some(wait) = closest_cooldown {
+            let secs = wait.as_secs().max(1);
+            if any_candidate_usage_exhausted {
+                format!(
+                    "All compatible accounts for this model are temporarily unavailable (cooling or quota exhausted); retry after ~{secs}s"
+                )
+            } else {
+                format!(
+                    "All compatible accounts for this model are temporarily cooling; retry after ~{secs}s"
+                )
+            }
+        } else {
+            "No compatible account is available for this model".to_string()
+        }
+    } else {
+        "No compatible account is available for this model".to_string()
+    };
+    native_error(503, "no_available_account", &message).with_retry_after(closest_cooldown)
+}
+
 fn native_usage_exhausted_error(wait: Option<Duration>) -> native_contract::ServiceError {
     let message = "All compatible accounts have exhausted their usage quota; wait for quota reset or select an account with available quota";
     native_error(429, "usage_limit_reached", message)
@@ -2149,32 +2217,46 @@ async fn native_acquire_account_concurrency_permit(
             "No compatible account is available for this model",
         ));
     }
-    if !reserve_permit || collection.max_account_concurrency == 0 {
+    if !reserve_permit {
         return Ok((0, None));
     }
-    let gates: Vec<_> = {
+    let limits: Vec<u16> = accounts
+        .iter()
+        .map(|account| effective_account_concurrency_limit(collection, &account.id))
+        .collect();
+    if limits.iter().all(|limit| *limit == 0) {
+        return Ok((0, None));
+    }
+    let gates: Vec<Option<Arc<Semaphore>>> = {
         let mut gates = host.gates.lock().map_err(|_| {
             native_error(503, "service_unavailable", "Account limiter is unavailable")
         })?;
         gates.retain(|_, gate| Arc::strong_count(gate) > 1);
         accounts
             .iter()
-            .map(|account| {
-                gates
-                    .entry(format!(
-                        "{}:{}",
-                        account.id, collection.max_account_concurrency
-                    ))
-                    .or_insert_with(|| {
-                        Arc::new(Semaphore::new(collection.max_account_concurrency as usize))
-                    })
-                    .clone()
+            .zip(limits.iter().copied())
+            .map(|(account, limit)| {
+                if limit == 0 {
+                    None
+                } else {
+                    Some(
+                        gates
+                            .entry(format!("{}:{}", account.id, limit))
+                            .or_insert_with(|| Arc::new(Semaphore::new(limit as usize)))
+                            .clone(),
+                    )
+                }
             })
             .collect()
     };
     for (index, gate) in gates.iter().enumerate() {
-        if let Ok(permit) = gate.clone().try_acquire_owned() {
-            return Ok((index, Some(Arc::new(permit))));
+        match gate {
+            None => return Ok((index, None)),
+            Some(gate) => {
+                if let Ok(permit) = gate.clone().try_acquire_owned() {
+                    return Ok((index, Some(Arc::new(permit))));
+                }
+            }
         }
     }
     if collection.account_concurrency_wait_ms == 0 {
@@ -2190,7 +2272,9 @@ async fn native_acquire_account_concurrency_permit(
     let mut waiting: futures_util::stream::FuturesUnordered<_> = gates
         .into_iter()
         .enumerate()
-        .map(|(index, gate)| async move { (index, gate.acquire_owned().await) })
+        .filter_map(|(index, gate)| {
+            gate.map(|gate| async move { (index, gate.acquire_owned().await) })
+        })
         .collect();
     let (index, acquired) = timeout(native_account_concurrency_wait(collection), waiting.next())
         .await
@@ -2211,8 +2295,29 @@ async fn native_route_for_reserved_account(
     http1_only: bool,
 ) -> Result<native_contract::Route, native_contract::ServiceError> {
     let account = native_prepare_account(account, force_refresh).await?;
-    let (account, mut headers, base_url, official_authorization_revision) =
-        native_account_credentials(account, force_refresh).await?;
+    let credentials = native_account_credentials(account, force_refresh).await?;
+    native_route_for_prepared_account(
+        host,
+        collection,
+        credentials,
+        upstream_model,
+        permit,
+        http1_only,
+    )
+    .await
+}
+
+// Share the complete transport-dispatch path with deterministic tests without
+// loading a user's linked WorkBuddy account or credentials from disk.
+async fn native_route_for_prepared_account(
+    host: &NativeHostBridge,
+    collection: &CodexLocalAccessCollection,
+    credentials: (CodexAccount, axum::http::HeaderMap, String, Option<String>),
+    upstream_model: String,
+    permit: Option<Arc<dyn Send + Sync>>,
+    http1_only: bool,
+) -> Result<native_contract::Route, native_contract::ServiceError> {
+    let (account, mut headers, base_url, official_authorization_revision) = credentials;
     if account.official_registration_id.is_some()
         && !host
             .selected_authorization_current(
@@ -2243,6 +2348,11 @@ async fn native_route_for_reserved_account(
                     .with_retry_after(Some(Duration::from_secs(5))),
             );
         }
+    }
+    if codex_account::is_workbuddy_upstream_provider(&account) {
+        // ACP owns its session/client lifecycle. Never feed its internal marker
+        // to HTTP URL validation, installation rewriting, or proxy URL setup.
+        return native_workbuddy::route(&account, &base_url, upstream_model, permit);
     }
     let chatgpt_plan = native_is_chatgpt_plan_account(&account);
     let chatgpt = !account.is_api_key_auth() && !chatgpt_plan;
@@ -2400,6 +2510,10 @@ fn native_chatgpt_plan_auxiliary_error(operation: &str) -> native_contract::Serv
 }
 
 fn native_auxiliary_eligible(account: &CodexAccount, operation: Option<&str>) -> bool {
+    if codex_account::is_workbuddy_upstream_provider(account) {
+        // The ACP MVP only implements stateless text Responses over HTTP/SSE.
+        return operation.is_none();
+    }
     if native_is_chatgpt_plan_account(account) {
         // A client Responses socket is bridged to public HTTP/SSE. It does not
         // grant access to any additional upstream endpoint or hosted tool.
@@ -2427,6 +2541,11 @@ fn native_operation_model(
     operation: Option<&str>,
     image_input: bool,
 ) -> Option<String> {
+    if codex_account::is_workbuddy_upstream_provider(account) && image_input {
+        // Do not let generic provider vision fallback silently strip images
+        // before the text-only ACP executor can enforce its capability limit.
+        return None;
+    }
     let provider_search_model = operation == Some("search") && account.is_api_key_auth();
     // Only the existing OAuth search accepts an omitted model. A provider
     // could otherwise choose an upstream default outside the caller's scope.

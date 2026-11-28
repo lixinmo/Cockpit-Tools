@@ -1,4 +1,6 @@
-use crate::modules::antigravity_account_index_store::{AccountIndexStore, IndexRead, LEGACY_FILE};
+use crate::modules::antigravity_account_index_store::{
+    AccountIndexStore, IndexDocument, IndexRead, IndexStore, LEGACY_FILE,
+};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -348,7 +350,10 @@ fn save_account_index(index: &AccountIndex) -> Result<(), String> {
     save_account_index_locked(index)
 }
 
-fn schedule_index_store(store: AccountIndexStore) {
+pub(crate) fn schedule_index_store<T>(store: IndexStore<T>)
+where
+    T: IndexDocument + Send + 'static,
+{
     modules::background_maintenance::schedule(store.migration_key(), move || store.migrate_batch());
 }
 
@@ -875,6 +880,7 @@ pub fn delete_account(account_id: &str) -> Result<(), String> {
     }
 
     save_account_index_locked(&index)?;
+    modules::antigravity_proxy::account_deleted(account_id)?;
 
     let accounts_dir = get_accounts_dir()?;
     let account_path = accounts_dir.join(format!("{}.json", account_id));
@@ -906,6 +912,9 @@ pub fn delete_accounts(account_ids: &[String]) -> Result<(), String> {
     let accounts_dir = get_accounts_dir()?;
     let mut cleanup_error = None;
     for account_id in account_ids {
+        if let Err(error) = modules::antigravity_proxy::account_deleted(account_id) {
+            cleanup_error.get_or_insert(error);
+        }
         let path = accounts_dir.join(format!("{account_id}.json"));
         if let Err(error) = remove_deleted_account_file(&path) {
             cleanup_error.get_or_insert(error);
@@ -2006,6 +2015,27 @@ pub(crate) fn pick_quota_alert_recommendation(
     candidates.into_iter().next()
 }
 
+/// Display name of the platform a quota alert came from. Every platform that can
+/// raise one needs its own arm: the fallback is Antigravity, and a Qoder alert
+/// titled "Antigravity IDE" is worse than no title at all.
+fn quota_alert_platform_label(platform: &str) -> &'static str {
+    match platform {
+        "codex" => "Codex",
+        "github_copilot" => "GitHub Copilot",
+        "windsurf" => "Windsurf",
+        "kiro" => "Kiro",
+        "cursor" => "Cursor",
+        "grok" => "Grok CLI",
+        "codebuddy" => "CodeBuddy",
+        "codebuddy_cn" => "CodeBuddy CN",
+        "qoder" => "Qoder",
+        "qoder_cn" => "Qoder CN",
+        "zcode" => "ZCode",
+        "zed" => "Zed",
+        _ => "Antigravity IDE",
+    }
+}
+
 fn build_quota_alert_notification_text(payload: &QuotaAlertPayload) -> (String, String) {
     let locale = crate::modules::config::get_user_config().language;
     let threshold_text = payload.threshold.to_string();
@@ -2016,17 +2046,7 @@ fn build_quota_alert_notification_text(payload: &QuotaAlertPayload) -> (String, 
         payload.low_models.join(", ")
     };
 
-    let platform_label = match payload.platform.as_str() {
-        "codex" => "Codex",
-        "github_copilot" => "GitHub Copilot",
-        "windsurf" => "Windsurf",
-        "kiro" => "Kiro",
-        "cursor" => "Cursor",
-        "grok" => "Grok CLI",
-        "codebuddy" => "CodeBuddy",
-        "zed" => "Zed",
-        _ => "Antigravity IDE",
-    };
+    let platform_label = quota_alert_platform_label(payload.platform.as_str());
     let title = format!(
         "{} {}",
         platform_label,
@@ -2709,7 +2729,9 @@ fn persist_switch_history(item: modules::antigravity_switch_history::Antigravity
     });
 }
 
-fn ensure_antigravity_running_for_no_restart_switch() -> Result<bool, String> {
+fn ensure_antigravity_running_for_no_restart_switch(
+    egress_proxy_url: Option<&str>,
+) -> Result<bool, String> {
     let default_settings = modules::instance::load_default_settings()?;
     let resolved_pid = modules::process::resolve_antigravity_pid(default_settings.last_pid, None);
     if let Some(pid) = resolved_pid {
@@ -2725,11 +2747,8 @@ fn ensure_antigravity_running_for_no_restart_switch() -> Result<bool, String> {
 
     modules::logger::log_info("[Switch][NoRestart] Antigravity IDE 未运行，尝试自动启动");
     let extra_args = modules::process::parse_extra_args(&default_settings.extra_args);
-    let launch_result = if extra_args.is_empty() {
-        modules::process::start_antigravity()
-    } else {
-        modules::process::start_antigravity_with_args("", &extra_args)
-    };
+    let launch_result =
+        modules::process::start_antigravity_with_args_proxy("", &extra_args, egress_proxy_url);
     match launch_result {
         Ok(pid) => {
             if let Err(err) = modules::instance::update_default_pid(Some(pid)) {
@@ -2820,7 +2839,10 @@ pub async fn switch_account_dual_no_restart(
         }
     };
 
-    let was_started = match ensure_antigravity_running_for_no_restart_switch() {
+    let egress_proxy_url = modules::antigravity_proxy::launch_url(&account.id).await?;
+    let was_started =
+        match ensure_antigravity_running_for_no_restart_switch(egress_proxy_url.as_deref())
+        {
         Ok(started_now) => started_now,
         Err(error) => {
             modules::websocket::broadcast_account_switched(&account.id, &account.email);
@@ -2972,6 +2994,52 @@ pub async fn switch_account_dual_no_restart(
     }
 }
 
+/// A running process keeps the entry inherited at startup. A seamless account
+/// switch cannot safely adopt another account's managed route without a restart.
+fn antigravity_proxy_restart_required(
+    current_id: Option<&str>,
+    target_id: &str,
+    current_managed: bool,
+    target_managed: bool,
+) -> bool {
+    current_id != Some(target_id) && (current_managed || target_managed)
+}
+
+pub(crate) async fn ensure_antigravity_proxy_no_restart_switch(
+    target_id: &str,
+) -> Result<(), String> {
+    let current_id = tokio::task::spawn_blocking(get_current_account_id)
+        .await
+        .map_err(|error| error.to_string())??;
+    if current_id.as_deref() == Some(target_id) {
+        return Ok(());
+    }
+    let target_managed = modules::antigravity_proxy::has_managed_binding(target_id).await?;
+    let current_managed = match current_id.as_deref() {
+        Some(id) => modules::antigravity_proxy::has_managed_binding(id).await?,
+        None => false,
+    };
+    if antigravity_proxy_restart_required(current_id.as_deref(), target_id, current_managed, target_managed) {
+        return Err("ANTIGRAVITY_PROXY_RESTART_REQUIRED".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod antigravity_proxy_switch_tests {
+    use super::antigravity_proxy_restart_required;
+
+    #[test]
+    fn managed_routes_require_restart_only_when_account_changes() {
+        assert!(!antigravity_proxy_restart_required(Some("same"), "same", true, true));
+        assert!(!antigravity_proxy_restart_required(Some("old"), "new", false, false));
+        assert!(antigravity_proxy_restart_required(Some("old"), "new", true, false));
+        assert!(antigravity_proxy_restart_required(Some("old"), "new", false, true));
+        assert!(antigravity_proxy_restart_required(None, "new", false, true));
+        assert!(!antigravity_proxy_restart_required(None, "new", false, false));
+    }
+}
+
 /// 本地切号（不关闭/不重启 Antigravity IDE）
 pub async fn switch_account_local_no_restart(account_id: &str) -> Result<Account, String> {
     switch_account_ide(account_id, false)
@@ -3001,13 +3069,38 @@ async fn perform_ide_switch(
     dual_no_restart: bool,
 ) -> Result<IdeSwitchResult, String> {
     let permit = try_begin_antigravity_switch(&ANTIGRAVITY_SWITCH_GATE)?;
-    let local_profile = tokio::task::spawn_blocking(|| {
+    if !launch {
+        ensure_antigravity_proxy_no_restart_switch(account_id).await?;
+    }
+    // Prepare the account route before initialization can launch a client, or any
+    // credentials are injected. Never block_on an async engine from this worker.
+    let egress_proxy_url = modules::antigravity_proxy::launch_url(account_id).await?;
+    let initialization_proxy_url = egress_proxy_url.clone();
+    let (local_profile, initialization) = tokio::task::spawn_blocking(move || {
         if crate::commands::system::antigravity_ide_uses_shared_credentials() {
-            return Ok(None);
+            return Ok((None, None));
         }
         let profile = modules::instance::get_default_user_data_dir()?;
-        modules::instance::require_ide_switch_database(&profile, None)?;
-        Ok::<_, String>(Some(profile))
+        let initialization = if launch {
+            let settings = modules::instance::load_default_settings()?;
+            modules::client_initialization::prepare(
+                "antigravity_ide", "__default__",
+                || modules::client_initialization::state_db_ready(&profile),
+                || {
+                    if modules::process::resolve_antigravity_pid(settings.last_pid, None).is_none() {
+                        let args = modules::process::parse_extra_args(&settings.extra_args);
+                        modules::process::start_antigravity_with_args_proxy(
+                            "", &args, initialization_proxy_url.as_deref(),
+                        )?;
+                    }
+                    Ok(())
+                },
+            )?
+        } else {
+            modules::instance::require_ide_switch_database(&profile, None)?;
+            None
+        };
+        Ok::<_, String>((Some(profile), initialization))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -3019,12 +3112,14 @@ async fn perform_ide_switch(
     .map_err(|_| "ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT".to_string())??;
 
     tokio::task::spawn_blocking(move || {
+        let _initialization = initialization;
         let Some(default_dir) = local_profile else {
             let (account, launch_error) = modules::antigravity_shared_switch::switch(
                 &account,
                 modules::antigravity_shared_switch::SwitchTarget::Ide,
                 launch || dual_no_restart,
                 true,
+                egress_proxy_url.as_deref(),
             )?;
             return Ok(IdeSwitchResult {
                 account,
@@ -3070,11 +3165,7 @@ async fn perform_ide_switch(
         let launch_error = if launch {
             let result = modules::instance::load_default_settings().and_then(|settings| {
                 let args = modules::process::parse_extra_args(&settings.extra_args);
-                if args.is_empty() {
-                    modules::process::start_antigravity()
-                } else {
-                    modules::process::start_antigravity_with_args("", &args)
-                }
+                modules::process::start_antigravity_with_args_proxy("", &args, egress_proxy_url.as_deref())
             });
             match result {
                 Ok(pid) => {
@@ -3128,8 +3219,15 @@ pub async fn prepare_account_for_injection(account_id: &str) -> Result<Account, 
     let fresh_token = modules::oauth::ensure_fresh_token(&original_token)
         .await
         .map_err(|e| format!("Token 刷新失败: {}", e))?;
-    let refreshed = !same_oauth_credentials(&fresh_token, &original_token);
+    let refreshed = !same_oauth_credentials(&fresh_token, &original_token)
+        || fresh_token.granted_scopes != original_token.granted_scopes;
     account.token = fresh_token;
+    if account.token.lacks_aicode_scope() {
+        modules::logger::log_warn(&format!(
+            "[Account] 账号 {} 的 refresh_token 缺少 https://www.googleapis.com/auth/aicode 权限，Antigravity 2.35+ 桌面端启动后可能会自动登出，请使用 OAuth 重新授权该账号",
+            account.email
+        ));
+    }
     let mut token_changed = refreshed;
 
     // 全链路确保 is_gcp_tos 与 project_id 已被探测和沉淀
@@ -3156,6 +3254,7 @@ pub async fn prepare_account_for_injection(account_id: &str) -> Result<Account, 
                 latest.token.expiry_timestamp = account.token.expiry_timestamp;
                 latest.token.oauth_client_key = account.token.oauth_client_key;
                 latest.token.id_token = account.token.id_token;
+                latest.token.granted_scopes = account.token.granted_scopes;
             }
             if latest.token.project_id == original_token.project_id {
                 latest.token.project_id = account.token.project_id;
@@ -3631,5 +3730,21 @@ mod new_antigravity_model_tests {
             normalize_model_for_group_match("gemini-3.8-flash-high"),
             normalize_model_for_group_match("gemini-4-hydrogen-xhigh")
         );
+    }
+}
+
+#[cfg(test)]
+mod quota_alert_label_tests {
+    use super::quota_alert_platform_label;
+
+    /// Both Qoder realms raise alerts now; before this arm existed the title fell
+    /// through to "Antigravity IDE" in the OS notification.
+    #[test]
+    fn qoder_realms_are_not_labelled_as_antigravity() {
+        assert_eq!(quota_alert_platform_label("qoder"), "Qoder");
+        assert_eq!(quota_alert_platform_label("qoder_cn"), "Qoder CN");
+        assert_eq!(quota_alert_platform_label("antigravity"), "Antigravity IDE");
+        // Only the unknown case may fall back to the default platform.
+        assert_eq!(quota_alert_platform_label("qoder-typo"), "Antigravity IDE");
     }
 }

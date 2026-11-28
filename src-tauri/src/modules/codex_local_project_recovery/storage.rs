@@ -153,6 +153,9 @@ fn rollback(plan: &Plan) -> Result<(), String> {
         plan.before_backup.as_deref(),
         &plan.after,
     )?;
+    if let Some(settings) = &plan.sqlite_settings {
+        settings.rollback(&plan.home)?;
+    }
     Ok(())
 }
 
@@ -221,6 +224,9 @@ pub(super) fn apply(plan: &Plan, backup: &Path) -> Result<(), String> {
     // Durable intent precedes both SQLite and JSON writes. A process crash can
     // interrupt a multi-file commit; the next explicit repair compensates it.
     check()?;
+    let settings_db = crate::modules::ssh_server_desktop_state::stage_project_settings(
+        &plan.home, plan.sqlite_settings.as_ref(),
+    )?;
     atomic_value(&plan.home.join(JOURNAL), &backup)?;
     let mut connections = Vec::new();
     let result = (|| {
@@ -261,7 +267,7 @@ pub(super) fn apply(plan: &Plan, backup: &Path) -> Result<(), String> {
         check()?;
         atomic_value(&plan.home.join(STATE), &plan.after)?;
         atomic_value(&plan.home.join(format!("{STATE}.bak")), &plan.after)?;
-        for db in &connections {
+        for db in connections.iter().chain(settings_db.iter()) {
             check()?;
             db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
         }
@@ -269,6 +275,7 @@ pub(super) fn apply(plan: &Plan, backup: &Path) -> Result<(), String> {
     })();
     // Release all remaining write transactions before conditional compensation.
     drop(connections);
+    drop(settings_db);
     if let Err(error) = result {
         if let Err(rollback_error) = super::without_launch_visibility_budget(|| rollback(plan)) {
             return Err(format!(
