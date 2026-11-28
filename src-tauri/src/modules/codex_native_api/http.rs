@@ -7,7 +7,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
 };
-use futures_util::{stream, StreamExt};
+use futures_util::{future::Either, stream, StreamExt};
 use serde_json::Value;
 
 use super::{
@@ -216,9 +216,7 @@ pub(super) async fn dispatch(
         let deferred = protocol.clone();
         let mut response = immediate_stream_for_client(
             Box::pin(async move {
-                execution
-                    .run(dispatch_scoped(state, input, compact, protocol))
-                    .await
+                dispatch_scoped(state, input, compact, protocol, execution).await
             }),
             keepalive,
             total_deadline,
@@ -227,25 +225,28 @@ pub(super) async fn dispatch(
         response.extensions_mut().insert(deferred);
         return Ok(response);
     }
-    execution
-        .run(dispatch_scoped(state, input, compact, protocol))
-        .await
+    dispatch_scoped(state, input, compact, protocol, execution).await
 }
 
-async fn dispatch_scoped(
+fn dispatch_scoped(
     state: Arc<AppState>,
     mut input: Input,
     compact: bool,
     protocol: super::native_chat::DeferredProtocol,
-) -> Result<Response, ServiceError> {
+    execution: super::execution::Execution,
+) -> impl std::future::Future<Output = Result<Response, ServiceError>> {
     mapping::apply_request_image_policy(&input.headers, &mut input.body);
     if let Some(raw) = &mut input.raw_chat {
         mapping::apply_request_image_policy(&input.headers, &mut raw.body);
     }
+    // Pin the selected handler inside its execution scope before polling it.
+    // An async dispatcher keeps its large protocol frame on the worker stack
+    // for the entire nested poll, including account fallback and preparation.
     if !compact && super::images::is_forced_generation(&input.body) {
-        return super::images::responses(state, input).await;
+        Either::Left(execution.run(super::images::responses(state, input)))
+    } else {
+        Either::Right(execution.run(dispatch_responses(state, input, compact, protocol)))
     }
-    dispatch_responses(state, input, compact, protocol).await
 }
 
 pub(super) async fn dispatch_responses(

@@ -52,8 +52,9 @@ in their original store. When switching owners, each owner keeps its marked
 cloud projects, nonlocal thread assignments and foreign hosts. The upstream
 merge still transfers local partitions and their workspace preferences.
 
-The isolated release suite passed 77 cases with the opt-in live profile
-preview skipped. Coverage includes concurrent edits, crash recovery, pending
+The same fixture suite reproduced these five failures before the integration
+fixes. The final release suite passed all 77 ordinary cases with the opt-in
+live profile preview skipped. Coverage includes concurrent edits, crash recovery, pending
 deletions, mixed local/cloud/remote owner scopes, large source and backup
 files, a 3,500-thread account round trip, SQLite deadlines and interruption.
 The 13 Python repair tests and four upstream Desktop activity tests also

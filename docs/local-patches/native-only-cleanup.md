@@ -350,3 +350,10 @@ new switch path the fork preserves each destination's cloud and nonlocal
 project references instead of copying them across accounts. Pending deletions
 from either settings store continue to protect their projects, including
 when the SQLite store contains only a deletion record.
+
+The compact-request account-fallback fixture overflowed the default libtest
+thread stack in the same low-optimization App-crate profile used by manual
+Cloud Build. It also failed alone. Moving HTTP handler selection outside
+the asynchronous wrapper lets the upstream execution scope heap-pin the
+chosen handler directly. The unmodified test passed on the default stack;
+routing policy, retry budgets, timeouts and thread stack settings were kept.
