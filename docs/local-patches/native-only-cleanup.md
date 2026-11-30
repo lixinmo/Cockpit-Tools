@@ -383,3 +383,37 @@ After launch verification the previous v1.5.1 bundle and duplicate v1.5.3
 bundle (328 MiB together) were removed. Project Rust intermediates reached
 4.0 GiB, npm dependencies 225 MiB and frontend output 19 MiB before cleanup;
 the project's generated schemas and build scratch were also removed.
+
+## Upstream v1.5.5 integration (2026-11-30)
+
+Upstream main advanced 13 commits from `0bf3578b` to `205cd698`, including
+release `v1.5.5` at `247e22e0`. Merge `d866ed8d` uses upstream's per-member
+speed, separate five-hour and weekly quota reserves, and soft-cooldown routing.
+The fork filters the candidate pool for subscription Credits and checks the
+actual credential again before sending. The upstream quota functions also
+decide which window's reserve applies to a refreshed account.
+
+Protected ChatGPT HTTP requests now use their existing setup budget once
+before normal account failover. Other HTTP clients use upstream's extended
+recovery for confirmed-unsent requests. The integration also keeps upstream's
+stream recovery after a control frame. The local-project recovery code was
+unchanged. Three test files with indentation-only differences now use the
+upstream versions. The manual Linux build includes upstream's Gemini
+thought-signature check.
+
+With upstream HTTP dispatch, the compact-request account-fallback test
+overflowed the default test-thread stack. With the fork's existing dispatch
+fix, the same test passed. The final local run passed 18 setup-retry tests,
+31 offline Credits tests and 7 targeted gateway tests. These included three
+setup attempts on one selected account, extended recovery on an unprotected
+client, credential identity, quota refresh and pool-member speed.
+
+The local builder packaged and verified v1.5.5 for Intel macOS. After the
+bundle swap, the installed copy passed strict ad-hoc signature verification
+and contained one x86_64 executable. Its SHA-256 is
+`e9b8f1eac047021fe2b5fa97fe44e21c415701b62cdf8f8bb909620fe70cb42f`.
+macOS reported a new, fully launched process from Applications with one
+visible window. The previous 166 MiB v1.5.3 bundle was then removed.
+Rust output was observed at 3.8 GiB, npm dependencies at 226 MiB and frontend
+output at 19 MiB. The project build directories, generated Tauri schemas,
+scratch and duplicate bundles were gone after installation.
