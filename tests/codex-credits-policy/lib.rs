@@ -3,6 +3,11 @@
 #[path = "../../src-tauri/src/models/codex_local_access.rs"]
 pub mod model;
 
+pub mod codex {
+    use serde::{Deserialize, Serialize};
+    include!(concat!(env!("OUT_DIR"), "/codex_speed.rs"));
+}
+
 pub mod models {
     pub use crate::model as codex_local_access;
 }
@@ -10,6 +15,13 @@ pub mod models {
 // Data-only contract required by the production request-diagnostics model.
 // This harness deliberately imports no identity storage or account runtime.
 pub mod modules {
+    pub mod config {
+        use serde::Deserialize;
+        include!(concat!(env!("OUT_DIR"), "/config_parsers.rs"));
+    }
+    pub mod logger {
+        pub fn log_warn(message: &str) { eprintln!("{message}"); }
+    }
     // Credits does not inspect diagnostic payloads. Preserve these subtrees as
     // JSON in this policy-only harness so it need not mirror the upstream types.
     pub mod codex_native_api {
@@ -17,6 +29,7 @@ pub mod modules {
             pub type RequestSize = serde_json::Value;
             pub type ResponsesHistoryRejection = serde_json::Value;
             pub type OverloadRetry = serde_json::Value;
+            pub type ConnectionRecoveryDiagnostic = serde_json::Value;
         }
     }
     pub mod codex_api_identity {
@@ -158,7 +171,7 @@ mod tests {
         value["creditsPolicy"] = json!("strict_regular");
         value["accountCreditsAllowed"] = json!({"a": false});
         let collection: CodexLocalAccessCollection = serde_json::from_value(value).unwrap();
-        assert_eq!(collection.max_account_concurrency, 2);
+        assert_eq!(collection.max_account_concurrency, super::model::DEFAULT_MAX_ACCOUNT_CONCURRENCY);
         assert!(!collection.account_concurrency_default_migrated);
         assert_eq!(
             collection.image_generation_models,

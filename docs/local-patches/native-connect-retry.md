@@ -224,3 +224,20 @@ loopback TLS peer counted one protected 8 MiB POST on either H2 rejection;
 an unprotected client using the same hostname retried once and succeeded.
 The three timer-only upload tests use Tokio's test clock so the cost of
 creating their synthetic bodies and clients cannot exhaust the test window.
+
+## Upstream v1.5.5 review (2026-11-30)
+
+At `205cd698`, upstream adds extended recovery for confirmed-unsent connection
+failures. It can reacquire the same account with delays of 500 ms to 5 seconds,
+up to 32 reported failures under its recovery deadline. A refused connection
+at the end of the local three-attempt setup budget also qualifies as such a
+failure. Native now checks the existing client-and-request policy before
+entering extended recovery. Protected HTTPS requests to `chatgpt.com` follow
+ordinary route failover once their setup error surfaces. Other requests retain
+upstream's extended recovery.
+
+Upstream's shorter HTTP/2 keepalive and idle-pool intervals do not start
+connection attempts. Its Responses stream recovery runs after received control
+frames, with its own output and route checks. The HTTP client still installs
+one setup hook; the connector returns before the sender takes ownership of the
+request, and protected uploads retain the reqwest and upload replay guards.

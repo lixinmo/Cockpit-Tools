@@ -238,7 +238,21 @@ async fn native_credits_snapshot_isolates_workspace_and_recovers_only_host_coold
     // A positive fraction confirms that regular quota exists, but does not
     // release the user's independently configured 10% pool reserve.
     let mut reserved = collection.clone();
-    reserved.account_quota_floors.insert(source.id.clone(), 10);
+    reserved.account_quota_floors.insert(
+        source.id.clone(),
+        CodexLocalAccessQuotaFloors {
+            hourly_percent: None,
+            weekly_percent: Some(10),
+        },
+    );
+    assert!(native_quota_allows(&reserved, &source));
+    reserved.account_quota_floors.insert(
+        source.id.clone(),
+        CodexLocalAccessQuotaFloors {
+            hourly_percent: Some(10),
+            weekly_percent: None,
+        },
+    );
     assert!(!native_quota_allows(&reserved, &source));
     assert_eq!(
         native_pool_quota_floor_error(&reserved, &source, "gpt-6.2-sol").unwrap().code,
