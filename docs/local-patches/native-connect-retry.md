@@ -241,3 +241,18 @@ connection attempts. Its Responses stream recovery runs after received control
 frames, with its own output and route checks. The HTTP client still installs
 one setup hook; the connector returns before the sender takes ownership of the
 request, and protected uploads retain the reqwest and upload replay guards.
+
+## Upstream v1.5.9 review (2026-12-06)
+
+At `90423caf`, upstream tracks upload progress from 8 MiB on every HTTP
+route. At 20 MiB it disables the upload wrapper's H2 NACK replay and limits a
+network recovery episode to two surfaced failures or 30 seconds. Protected
+ChatGPT requests between 8 and 20 MiB now use that same single-dispatch
+branch. Other requests in that range keep upstream's NACK recovery.
+
+The Native client still installs one setup hook. Its three attempts and
+200/400 ms waits end before the request sender. A protected setup failure
+goes to normal route failover without entering the separate extended recovery
+for unsent requests. The compact HTTP dispatcher still pins the selected
+protocol handler before polling. Upstream's new large-body status handling
+runs alongside that existing stack fix.

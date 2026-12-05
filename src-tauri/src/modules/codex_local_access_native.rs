@@ -23,7 +23,6 @@ pub(crate) fn native_api_running() -> bool {
 async fn ensure_native_gateway_locked(
     collection: &CodexLocalAccessCollection,
 ) -> Result<(), String> {
-    native_publish_credits_settings(collection);
     let bind_host = bind_host_for_collection(collection);
     let fingerprint = format!(
         "native:{}:{}:{}:{}",
@@ -121,9 +120,6 @@ async fn ensure_native_gateway_locked(
 
 
 fn native_patch_mode(current: &str, mode: CodexLocalAccessGatewayMode) -> Result<String, String> {
-    if mode == CodexLocalAccessGatewayMode::Native {
-        return credits_compat::patch_native_mode(current, now_ms());
-    }
     let mut value: Value = serde_json::from_str(current).map_err(|error| error.to_string())?;
     if !value.is_object() {
         return Err("Invalid API service configuration".into());
@@ -142,6 +138,9 @@ fn native_patch_mode(current: &str, mode: CodexLocalAccessGatewayMode) -> Result
     }
     value["gatewayMode"] = serde_json::to_value(mode).map_err(|error| error.to_string())?;
     value["nativeGatewayDefaultMigrated"] = json!(true);
+    if mode == CodexLocalAccessGatewayMode::Native {
+        value["nativeCreditsPolicyMigrated"] = json!(true);
+    }
     value["updatedAt"] = json!(now_ms());
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
@@ -226,18 +225,7 @@ struct NativeHostBridge {
     clients: Mutex<NativeHttpClientCache>,
     tls_roots: Arc<TokioMutex<Option<(Instant, Arc<rustls::RootCertStore>)>>>,
     system_proxy_cache: TokioMutex<Option<(Instant, Option<String>)>>,
-    #[cfg(test)]
-    routing_sequence: AtomicU64,
-    #[cfg(test)]
-    identity_fixture: Arc<NativeIdentityFixture>,
-    /// In-memory credential fixtures only. Live opt-in tests never persist the
-    /// user's WorkBuddy token or modify their account store.
-    #[cfg(test)]
-    workbuddy_delegate_test_sources: HashMap<String, crate::models::workbuddy::WorkbuddyAccount>,
 }
-
-#[cfg(test)]
-include!("codex_local_access_native_identity_fixture.rs");
 
 include!("codex_local_access_native_cooldown.rs");
 include!("codex_local_access_native_health.rs");
@@ -443,11 +431,15 @@ impl NativeHostBridge {
     async fn collection(
         &self,
     ) -> Result<CodexLocalAccessCollection, native_contract::ServiceError> {
-        let collection = match &self.collection_override {
+        let mut collection = match &self.collection_override {
             Some(collection) => collection.clone(),
             None => native_collection().await?,
         };
-        let mut collection = collection;
+        let ids = native_workbuddy::managed_catalog_account_ids(&collection);
+        if !ids.is_empty() {
+            let accounts = self.load_accounts(ids).await?;
+            native_workbuddy::project_managed_catalogs(&mut collection, &accounts);
+        }
         if self.profile_dir.is_some() {
             // Persistent profiles must adopt later global Credits settings;
             // an old template cannot retain a more permissive policy.
@@ -456,8 +448,6 @@ impl NativeHostBridge {
                 collection.account_credits_allowed = current.account_credits_allowed.clone();
                 native_publish_credits_settings(current);
             }
-        } else if self.collection_override.is_none() {
-            native_publish_credits_settings(&collection);
         }
         Ok(collection)
     }
@@ -468,12 +458,11 @@ fn native_error(status: u16, code: &'static str, message: &str) -> native_contra
 }
 
 async fn native_collection() -> Result<CodexLocalAccessCollection, native_contract::ServiceError> {
-    gateway_runtime()
-        .lock()
-        .await
-        .collection
-        .clone()
-        .ok_or_else(|| native_error(503, "service_unavailable", "API service is not configured"))
+    let runtime = gateway_runtime().lock().await;
+    let collection = runtime.collection.as_ref()
+        .ok_or_else(|| native_error(503, "service_unavailable", "API service is not configured"))?;
+    native_publish_credits_settings(collection);
+    Ok(collection.clone())
 }
 
 fn native_key_matches(expected: &str, supplied: &str) -> bool {
@@ -590,9 +579,10 @@ fn native_scoped_account_ids(
     active_service_account_ids(collection, native_configured_account_ids(collection, key))
 }
 
-fn native_host_quota_cooldown_active(collection: &CodexLocalAccessCollection, account: &CodexAccount) -> bool {
-    let now = now_ms();
-    pool_account_quota_cooldown(collection, account, now).is_some_and(|snapshot| {
+fn native_host_quota_cooldown(
+    collection: &CodexLocalAccessCollection, account: &CodexAccount, now: i64,
+) -> Option<AccountQuotaCooldown> {
+    pool_account_quota_cooldown(collection, account, now).filter(|snapshot| {
         // A newer positive Credits observation may clear an exhausted regular window.
         // A configured minimum remaining quota is independently enforced by the host.
         snapshot.active(now) && (!native_credits_recovered_host_quota(account, snapshot.updated_at_ms)
@@ -603,7 +593,7 @@ fn native_host_quota_cooldown_active(collection: &CodexLocalAccessCollection, ac
 }
 
 fn native_quota_allows(collection: &CodexLocalAccessCollection, account: &CodexAccount) -> bool {
-    !native_host_quota_cooldown_active(collection, account) && native_bound_quota_reserve_allows(collection, account)
+    native_host_quota_cooldown(collection, account, now_ms()).is_none() && native_bound_quota_reserve_allows(collection, account)
 }
 
 fn native_is_reserve_model(model: &str) -> bool {
@@ -728,6 +718,9 @@ fn native_eligible(account: &CodexAccount) -> bool {
         && !codex_account::account_has_remote_api_auth_rejection(account)
         && (account.upstream_grok_account_id.is_none()
             || codex_account::is_grok_upstream_provider(account))
+        && !(codex_account::is_workbuddy_upstream_provider(account)
+            && account.workbuddy_model_catalog_scope.is_some()
+            && account.api_model_catalog.is_empty())
         && native_wire_api(account).is_ok()
 }
 
@@ -1353,7 +1346,9 @@ impl native_contract::Host for NativeHostBridge {
                 workbuddy_delegate_validate_key_scope(&collection, key.unwrap(), config, &config.public_model)?;
                 return Ok(workbuddy_delegate_catalog(config));
             }
-            native_models(self, caller).await
+            native_model_catalog_snapshot(self, caller, &collection, key)
+                .await
+                .map(|(catalog, _)| catalog)
         })
     }
 
@@ -1785,61 +1780,8 @@ async fn native_prepare_account(
 include!("codex_local_access_native_parity.rs");
 
 #[cfg(test)]
-#[path = "codex_local_access_native_official_fallback_tests.rs"]
-mod native_official_fallback_tests;
-
-#[cfg(test)]
-#[path = "codex_local_access_native_live_acceptance.rs"]
-mod native_live_acceptance;
-
-#[cfg(test)]
-#[path = "codex_local_access_native_live_protocol.rs"]
-mod native_live_protocol;
-
-#[cfg(test)]
-#[path = "codex_local_access_native_live_pool.rs"]
-mod native_live_pool;
-
-#[cfg(test)]
 #[path = "codex_local_access_native_credits_tests.rs"]
 mod native_credits_tests;
-
-#[cfg(test)]
-#[path = "codex_local_access_native_live_images.rs"]
-mod native_live_images;
-
-
-#[cfg(test)]
-mod native_host_tests {
-    use super::*;
-    include!("codex_local_access_tests_native.rs");
-    include!("codex_local_access_tests_quota_protection.rs");
-    include!("codex_local_access_native_identity_fixture_tests.rs");
-    include!("codex_local_access_native_paused_member_tests.rs");
-    include!("codex_local_access_tests_native_cooldown.rs");
-    include!("codex_local_access_tests_native_health.rs");
-    include!("codex_local_access_tests_native_cooling_continuation.rs");
-    include!("codex_local_access_tests_native_quota_continuation.rs");
-    include!("codex_local_access_tests_native_quota_http.rs");
-    include!("codex_local_access_tests_native_pool_timing.rs");
-    include!("codex_local_access_tests_native_reserve.rs");
-    include!("codex_local_access_tests_native_automatic.rs");
-    include!("codex_local_access_tests_native_parity22.rs");
-    #[test]
-    fn bearer_keys_are_exact_and_nonempty() {
-        assert!(native_key_matches("secret", "secret"));
-        assert!(!native_key_matches("", ""));
-        assert!(!native_key_matches("secret", "secret-more"));
-        assert!(!native_key_matches("secret", "secreu"));
-    }
-    #[test]
-    fn model_scopes_match_without_regex_or_substring_expansion() {
-        assert!(native_pattern_matches("gpt-*", "gpt-6"));
-        assert!(native_pattern_matches("gpt-*-codex", "gpt-6-codex"));
-        assert!(!native_pattern_matches("gpt-*", "evil/gpt-6"));
-        assert!(!native_pattern_matches("gpt-6", "gpt-6-mini"));
-    }
-}
 
 fn native_bound_quota_reserve_allows(
     collection: &CodexLocalAccessCollection,

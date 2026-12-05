@@ -1,6 +1,9 @@
 use super::{credits_compat as compat, model::*};
 use serde_json::{json, Value};
 
+include!(concat!(env!("OUT_DIR"), "/gateway_mode.rs"));
+fn now_ms() -> i64 { 9 }
+
 fn fixture() -> Value {
     json!({"enabled": false, "port": 58393, "apiKey": "test-only",
         "accountIds": ["a"], "createdAt": 1, "updatedAt": 1,
@@ -22,7 +25,7 @@ fn every_retired_mode_migrates_to_native_even_after_older_migration_markers() {
             let expected = !marked || matches!(mode, Some("legacy" | "sidecar"));
             assert_eq!(compat::needs_migration(&parsed(&raw)), expected);
             let patched: Value = serde_json::from_str(
-                &compat::patch_native_mode(&raw.to_string(), 9).unwrap()).unwrap();
+                &native_patch_mode(&raw.to_string(), CodexLocalAccessGatewayMode::Native).unwrap()).unwrap();
             assert_eq!(patched["gatewayMode"], "native");
             assert!(!compat::needs_migration(&parsed(&patched)));
         }
@@ -41,7 +44,7 @@ fn native_migration_preserves_every_credit_policy_and_per_account_permission() {
             raw["apiKeys"] = json!([{"id":"budget-key","label":"fixture","key":"test-only",
                 "budget":{"period":"daily","limitMicrousd":1000000,"maxConcurrent":2}}]);
             let patched: Value = serde_json::from_str(
-                &compat::patch_native_mode(&raw.to_string(), 9).unwrap()).unwrap();
+                &native_patch_mode(&raw.to_string(), CodexLocalAccessGatewayMode::Native).unwrap()).unwrap();
             for key in ["apiKey", "accountIds", "enabled", "futureField", "creditsPolicy", "accountCreditsAllowed", "apiKeys"] {
                 assert_eq!(patched[key], raw[key], "lost {key} during migration");
             }
@@ -60,7 +63,7 @@ fn native_credit_marker_migrates_without_changing_an_existing_native_policy() {
     raw["creditsPolicy"] = json!("strict_regular");
     assert!(compat::needs_migration(&parsed(&raw)));
     let patched: Value = serde_json::from_str(
-        &compat::patch_native_mode(&raw.to_string(), 9).unwrap()).unwrap();
+        &native_patch_mode(&raw.to_string(), CodexLocalAccessGatewayMode::Native).unwrap()).unwrap();
     assert_eq!(patched["creditsPolicy"], "strict_regular");
     assert_eq!(patched["updatedAt"], 9);
     assert!(!compat::needs_migration(&parsed(&patched)));
@@ -86,12 +89,12 @@ fn field_only_migration_preserves_partial_schema_and_rejects_nonobjects() {
     let original = json!({"gatewayMode":"sidecar","port":18455,"enabled":false,
         "apiKeys":[{"id":"partial","tokenUsed":456}],"futureField":{"preserve":[1,2,3]}});
     let patched: Value = serde_json::from_str(
-        &compat::patch_native_mode(&original.to_string(), 9).unwrap()).unwrap();
+        &native_patch_mode(&original.to_string(), CodexLocalAccessGatewayMode::Native).unwrap()).unwrap();
     for key in ["port", "enabled", "apiKeys", "futureField"] {
         assert_eq!(patched[key], original[key]);
     }
     assert_eq!(patched["gatewayMode"], "native");
     for invalid in ["", "{", "null", "[]", "42", "\"string\""] {
-        assert!(compat::patch_native_mode(invalid, 9).is_err());
+        assert!(native_patch_mode(invalid, CodexLocalAccessGatewayMode::Native).is_err());
     }
 }

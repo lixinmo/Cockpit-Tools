@@ -62,6 +62,7 @@ test('Universal selects exactly the two thin inputs for the merge job', () => {
 test('cloud builds share formal release Cargo output layouts', () => {
   for (const platform of platforms) {
     const args = tauriArgs('build', platform.target, 'example.json');
+    assert.equal(args[0], path.resolve(__dirname, '../tauri.cjs'));
     if (platform.native_mac === '1' || platform.target.endsWith('-windows-msvc')) {
       assert.equal(args[args.indexOf('--target') + 1], platform.target);
       assert.ok(releaseDirectory(platform.target).endsWith(path.join('target', platform.target, 'release')));
@@ -155,7 +156,7 @@ test('native gateway regressions reuse the thin application target and isolate s
     assert.ok(args.includes('--test-threads=1'));
     assert.ok(!args.includes('--ignored') && !args.includes('--include-ignored'));
     for (const name of ['codex_native_api', 'codex_local_access', 'codex_account',
-      'codex_reset_automation', 'codex_session_visibility', 'codex_history_projection_repair',
+      'codex_reset_automation', 'codex_session_visibility', 'codex_local_project_recovery', 'codex_history_projection_repair',
       'codex_instance', 'codex_quota', 'codex_protocol']) {
       assert.ok(args.includes(`modules::${name}::`), `Missing ${name} coverage`);
     }

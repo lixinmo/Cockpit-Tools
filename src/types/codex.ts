@@ -166,7 +166,7 @@ export interface CodexAccount {
   egress_proxy_disabled?: boolean;
   egress_proxy_client_defaults?: boolean;
   /** Backend-provided safe proxy metadata; never contains credentials. */
-  egress_proxy?: { protocol: string; server?: string; port?: number; name?: string; sourceName?: string; sourceId?: string; itemId?: string; groupId?: string | null; selectedName?: string | null; selections?: Record<string, string> } | null;
+  egress_proxy?: { protocol: string; server?: string; port?: number; name?: string; sourceName?: string; sourceId?: string; itemId?: string; groupId?: string | null; selectedName?: string | null; selections?: Record<string, string>; hasAuth?: boolean } | null;
   /** Legacy import/export metadata; no longer changes outgoing requests. */
   codex_fingerprint_mode?: CodexFingerprintMode;
   /** Legacy backup metadata; no longer restricts clients or reaches the sidecar. */
@@ -327,6 +327,15 @@ export interface CodexResetCreditsSnapshot {
   credits: CodexResetCredit[];
   next_expires_at?: number;
 }
+
+export interface CodexResetCreditConfirmation {
+  snapshot: CodexResetCreditsSnapshot | null;
+  credit_ids: string[];
+  retry: boolean;
+  confirmed_card: { expires_at: number | null } | null;
+}
+
+export type CodexResetRedemptionOutcome = 'redeemed' | 'creditUnavailable' | 'selectionChanged' | 'receiptMismatch';
 
 const COCKPIT_API_BASE_URL = "https://chongcodex.cn/v1";
 

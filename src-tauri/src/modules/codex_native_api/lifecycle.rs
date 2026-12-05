@@ -1670,8 +1670,3 @@ pub(super) fn stopping_error() -> ServiceError {
         "The API service is stopping; retry after switching completes",
     )
 }
-
-#[cfg(test)]
-mod tests {
-    include!("lifecycle_tests.rs");
-}

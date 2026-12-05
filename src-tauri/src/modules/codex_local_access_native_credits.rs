@@ -257,7 +257,7 @@ impl NativeCreditsPool {
     fn mark_host_cooldowns(&mut self, collection: &CodexLocalAccessCollection, before: &[CodexAccount]) {
         for account in before {
             if self.scheduler.get(&account.id) == Some(&"model_or_account_policy")
-                && native_host_quota_cooldown_active(collection, account)
+                && native_host_quota_cooldown(collection, account, now_ms()).is_some()
             {
                 self.scheduler.insert(account.id.clone(), "quota_cooldown");
             }

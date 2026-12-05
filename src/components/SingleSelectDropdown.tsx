@@ -10,6 +10,7 @@ const ENABLED_OPTION_SELECTOR = '[role="option"]:not(:disabled)';
 export interface SingleSelectOption {
   value: string;
   label: string;
+  title?: string;
   badge?: ReactNode;
   disabled?: boolean;
 }
@@ -19,6 +20,7 @@ interface SingleSelectDropdownProps {
   options: SingleSelectOption[];
   onChange: (value: string) => void;
   className?: string;
+  variant?: "default" | "compact";
   menuClassName?: string;
   disabled?: boolean;
   ariaLabel?: string;
@@ -34,6 +36,7 @@ export function SingleSelectDropdown({
   options,
   onChange,
   className,
+  variant = "default",
   menuClassName,
   disabled = false,
   ariaLabel,
@@ -143,6 +146,7 @@ export function SingleSelectDropdown({
       ref={rootRef}
       className={[
         "single-select-dropdown",
+        variant === "compact" ? "single-select-dropdown--compact" : "",
         disabled ? "disabled" : "",
         className ?? "",
       ]
@@ -245,6 +249,7 @@ export function SingleSelectDropdown({
                       type="button"
                       className={`single-select-dropdown-item${active ? " active" : ""}`}
                       disabled={option.disabled}
+                      title={option.title}
                       onClick={() => {
                         if (option.disabled) return;
                         onChange(option.value);
@@ -257,7 +262,7 @@ export function SingleSelectDropdown({
                     >
                       <span
                         className="single-select-dropdown-item-label"
-                        title={option.label}
+                        title={option.title ?? option.label}
                       >
                         {option.label}
                       </span>

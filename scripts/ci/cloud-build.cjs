@@ -49,7 +49,7 @@ function config() {
 }
 
 function tauriArgs(mode, selectedTarget, configFile) {
-  const args = [path.join(root, 'node_modules/@tauri-apps/cli/tauri.js'), mode, '--ci', '--config', configFile];
+  const args = [path.join(root, 'scripts/tauri.cjs'), mode, '--ci', '--config', configFile];
   // Match formal release target layouts so both workflows reuse the same cache.
   if (selectedTarget.endsWith('-apple-darwin')) args.push('--target', selectedTarget, '--bundles', 'app');
   if (selectedTarget.endsWith('-windows-msvc')) {
@@ -80,6 +80,7 @@ function nativeRegressionArgs(selectedTarget) {
     'modules::codex_reset_automation::',
     'modules::codex_speed::',
     'modules::codex_session_visibility::',
+    'modules::codex_local_project_recovery::',
     'modules::codex_history_projection_repair::',
     'modules::codex_instance::',
     'modules::codex_quota::',
@@ -157,7 +158,7 @@ function packageOutputs(selectedTarget) {
     const appName = 'Cockpit Tools.app';
     const app = path.join(releaseDir, 'bundle/macos', appName);
     const expected = selectedTarget === 'universal-apple-darwin' ? ['arm64', 'x86_64'] : [selectedTarget.startsWith('aarch64') ? 'arm64' : 'x86_64'];
-    for (const name of ['cockpit-tools']) {
+    for (const name of ['cockpit-tools', 'cockpit-cli-bundled']) {
       const file = path.join(app, 'Contents/MacOS', name);
       const archs = execFileSync('lipo', ['-archs', file], { encoding: 'utf8' }).trim().split(/\s+/).sort();
       if (JSON.stringify(archs) !== JSON.stringify(expected)) throw new Error(`Unexpected architecture in ${name}: ${archs}`);

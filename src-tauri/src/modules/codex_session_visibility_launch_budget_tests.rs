@@ -93,14 +93,15 @@ fn expired_launch_repair_restores_committed_changes_across_both_official_databas
     let fixture = VisibilityMtimeFixture::new();
     let second = fixture
         .dir
+        .path()
         .join(SQLITE_DIR_NAME)
         .join(OFFICIAL_STATE_DB_FILE);
     fs::create_dir_all(second.parent().unwrap()).unwrap();
-    fs::copy(fixture.dir.join(STATE_DB_FILE), &second).unwrap();
+    fs::copy(fixture.dir.path().join(STATE_DB_FILE), &second).unwrap();
     let reached = std::cell::Cell::new(false);
     let reporter = |progress: CodexSessionVisibilityRepairProgress| {
         if progress.stage == "write_rollout_files" && !reached.replace(true) {
-            for path in [fixture.dir.join(STATE_DB_FILE), second.clone()] {
+            for path in [fixture.dir.path().join(STATE_DB_FILE), second.clone()] {
                 assert_eq!(
                     Connection::open(path)
                         .unwrap()
@@ -129,7 +130,7 @@ fn expired_launch_repair_restores_committed_changes_across_both_official_databas
     assert!(reached.get());
     assert!(error.contains(LAUNCH_VISIBILITY_TIMEOUT), "{error}");
     assert!(error.contains("已自动回滚"), "{error}");
-    for path in [fixture.dir.join(STATE_DB_FILE), second] {
+    for path in [fixture.dir.path().join(STATE_DB_FILE), second] {
         assert_eq!(
             Connection::open(path)
                 .unwrap()
@@ -145,7 +146,10 @@ fn expired_launch_repair_restores_committed_changes_across_both_official_databas
     fixture.assert_hash(&fixture.original);
     assert_eq!(fixture.time(), fixture.original_time);
     let retry =
-        repair_session_visibility_quick_for_instance("retry-after-timeout", "Retry", &fixture.dir, false)
+        repair_session_visibility_for_instance(
+            "retry-after-timeout", "Retry", fixture.dir.path(), false,
+            modules::config::CodexAutomaticSessionRepair::Quick,
+        )
             .unwrap();
     assert_eq!(retry.updated_sqlite_row_count, 2);
     assert_eq!(fixture.time(), fixture.target_time);
@@ -160,8 +164,8 @@ fn rollback_failure_keeps_its_specific_error_after_launch_deadline() {
     let blocked = std::cell::Cell::new(false);
     let reporter = |progress: CodexSessionVisibilityRepairProgress| {
         if progress.stage == "write_rollout_files" && !blocked.replace(true) {
-            let database = fixture.dir.join(STATE_DB_FILE);
-            fs::rename(&database, fixture.dir.join("original-database.sqlite")).unwrap();
+            let database = fixture.dir.path().join(STATE_DB_FILE);
+            fs::rename(&database, fixture.dir.path().join("original-database.sqlite")).unwrap();
             fs::create_dir(&database).unwrap();
             let budget = launch_visibility_budget().unwrap();
             std::thread::sleep(

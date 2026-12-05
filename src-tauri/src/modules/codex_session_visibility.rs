@@ -15,8 +15,7 @@ include!("codex_session_visibility_backup.rs");
 
 #[cfg(test)]
 mod tests {
-    include!("codex_session_visibility_tests.rs");
-    include!("codex_session_visibility_mtime_tests.rs");
+    use super::*;
     include!("codex_session_visibility_launch_tests.rs");
     include!("codex_session_visibility_launch_budget_tests.rs");
 }

@@ -15,7 +15,7 @@ npm run build:app:local
 npm run build:app -- --dry-run
 ```
 
-本地入口使用现有 Node/npm、Rust 和 macOS 开发工具链，目标为当前 Mac 的原生架构；这台 Intel Mac 为 `x86_64-apple-darwin`。前端只做一次 typecheck，生成 Native-only `.app` 并校验版本、架构和签名。个人构建采用 ad-hoc 签名，不代表 Apple 公证，也不代替正式签名发布。具体输出路径与执行步骤以启动器计划为准。
+本地入口使用现有 Node/npm、Rust 和 macOS 开发工具链，目标为当前 Mac 的原生架构；这台 Intel Mac 为 `x86_64-apple-darwin`。前端只做一次 typecheck。本地和手动云构建使用上游打包入口，macOS 和 Windows 安装包随附官方 Rust 命令行工具 `cockpit-cli`。本地脚本会检查 App 签名、两个可执行文件的架构，以及 App 与 CLI 的版本是否一致。个人构建采用 ad-hoc 签名，不代表 Apple 公证，也不代替正式签名发布。具体输出路径与执行步骤以启动器计划为准。
 
 先运行与改动直接相关的检查，例如相关 Node 测试、Rust 回归 filter；失败后只重跑相关检查。修改 Native transport 时运行 `scripts/verify-native-connect-retry.sh`，修改 Credits 时运行对应 `tests/codex-credits-policy` harness 及必要的 Native 集成检查。合并上游后仍需审查重试是否叠加。检查修复期间可复用项目编译输出，不为每次查错重新运行完整 Cloud Build。
 

@@ -66,7 +66,8 @@ fn native_official_fallback_operation(
     caller: &native_contract::Caller,
     request: &native_contract::RouteRequest,
 ) -> bool {
-    host.profile_dir.is_none()
+    crate::modules::chatgpt_plan::AUTHORIZATION_ENABLED
+        && host.profile_dir.is_none()
         && caller.id != NATIVE_INTERNAL_CALLER
         && request.target_account_id.is_none()
         && matches!(

@@ -48,13 +48,18 @@ test('missing Antigravity plans use the neutral badge and remain filterable', ()
 
   const cases: Array<[string, string, string, boolean]> = [
     ['g1-pro-tier', 'PRO', 'pro', true],
-    ['g1-ultra-tier', 'ULTRA', 'ultra', true],
-    ['g1-ultra-lite-tier', 'ULTRA LITE', 'ultra', true],
+    ['g1-ultra-tier', 'ULTRA 20X', 'ultra', true],
+    ['G1_ULTRA_TIER', 'ULTRA 20X', 'ultra', true],
+    ['g1-ultra-lite-tier', 'ULTRA 5X', 'ultra', true],
+    ['G1_ULTRA_LITE_TIER', 'ULTRA 5X', 'ultra', true],
+    ['Google AI Ultra 5x', 'ULTRA 5X', 'ultra', true],
+    ['Google AI Ultra 20x', 'ULTRA 20X', 'ultra', true],
     ['g1-plus-tier', 'PLUS', 'plus', true],
     ['free-tier', 'FREE', 'free', false],
     ['standard-tier', 'FREE', 'free', false],
     ['legacy-tier', 'FREE', 'free', false],
     ['gcp-ge-ultra-tier', 'ULTRA', 'ultra', true],
+    ['ws-ai-ultra-business-tier', 'ULTRA', 'ultra', true],
     ['gcp-ge-plus-tier', 'PLUS', 'plus', true],
     ['gcp-ge-standard-tier', 'FREE', 'free', false],
     ['gcp-enterprise-tier', 'ENTERPRISE', 'enterprise', true],
@@ -128,6 +133,16 @@ test('explicit quota buckets keep percentages and distant reset times unchanged'
   assert.deepEqual(getAntigravityQuotaDisplayItems(otherAccount, []).map(({ key, percentage }) => [key, percentage]), [
     ['gemini:5h', 0], ['gemini:weekly', 35],
   ]);
+});
+
+test('Antigravity quota cells show percentages and reset times without a fee chip', () => {
+  const fixture = account([model('gemini-5h', 82), model('gemini-weekly', 49)]);
+  const html = renderToStaticMarkup(createElement(AntigravityQuotaSection, {
+    items: getAntigravityQuotaDisplayItems(fixture, []), t,
+  }));
+  assert.match(html, /Gemini · 5h<\/span>.*?ag-quota-cell-meter.*?82%.*?ag-quota-cell-reset/);
+  assert.match(html, /Gemini · Weekly<\/span>.*?ag-quota-cell-meter.*?49%.*?ag-quota-cell-reset/);
+  assert.doesNotMatch(html, /quota-window-chip/);
 });
 
 test('a confirmed exhausted Claude week makes the short window inactive across quota views', () => {

@@ -27,8 +27,9 @@ function buildPlan({ root = REPO_ROOT, platform = process.platform, arch = proce
       'Check Node/npm, native Rust host and macOS SDK/Swift/signing tools',
       'npm ci --no-audit --no-fund',
       'npm run build (version sync, one TypeScript check, Vite)',
+      'Build and bundle the official cockpit-cli for the selected target',
       `Tauri build --target ${host.target} --bundles app -- --locked (beforeBuildCommand disabled)`,
-      'Verify version, thin Mach-O architectures, ad-hoc signature and absence of Go sidecars',
+      'Verify App and CLI versions, thin Mach-O architectures, ad-hoc signature and absence of Go sidecars',
       'Publish the verified App, preserving the previous App if publication fails',
       'Remove only project target, node_modules, dist and this invocation scratch',
     ],
@@ -97,7 +98,10 @@ function toolchainEnvironment(root, scratch, source = process.env) {
   // them. Only compilation output and this invocation's temporary files move.
   env.CARGO_TARGET_DIR = path.join(root, 'target');
   env.ELECTRON_SKIP_BINARY_DOWNLOAD = '1';
-  if (scratch) env.TMPDIR = `${path.join(scratch, 'tmp')}${path.sep}`;
+  if (scratch) {
+    env.TMPDIR = `${path.join(scratch, 'tmp')}${path.sep}`;
+    env.COCKPIT_CLI_BUNDLE_DIR = path.join(scratch, 'cockpit-cli');
+  }
   for (const key of Object.keys(env)) {
     if (key.startsWith('APPLE_') || key.startsWith('TAURI_SIGNING_')) delete env[key];
   }
@@ -186,6 +190,8 @@ function verifyApp(app, plan, options) {
   const main = path.join(app, 'Contents', 'MacOS', executable);
   const binaries = appFiles(app).filter(isMachO);
   if (!binaries.includes(main)) throw new Error('Bundle main executable is missing or is not Mach-O.');
+  const cli = path.join(app, 'Contents', 'MacOS', 'cockpit-cli-bundled');
+  if (!binaries.includes(cli)) throw new Error('Bundled cockpit-cli is missing or is not Mach-O.');
   for (const binary of binaries) {
     const architectures = capture('/usr/bin/lipo', ['-archs', binary], options).split(/\s+/);
     if (architectures.length !== 1 || architectures[0] !== plan.architecture) throw new Error(`Unexpected architecture in ${binary}: ${architectures.join(', ')}`);
@@ -193,7 +199,9 @@ function verifyApp(app, plan, options) {
   capture('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', app], options);
   const signature = capture('/usr/bin/codesign', ['--display', '--verbose=4', app], options);
   if (!/^Signature=adhoc$/m.test(signature)) throw new Error('Expected an ad-hoc signed personal App.');
-  return { version, architecture: plan.architecture, machOBinaries: binaries.length, signing: 'ad-hoc', goSidecar: false };
+  const cliVersion = capture(cli, ['--version'], options);
+  if (cliVersion !== `cockpit-cli ${version}`) throw new Error(`Bundled cockpit-cli version mismatch: ${cliVersion}`);
+  return { version, cliVersion, architecture: plan.architecture, machOBinaries: binaries.length, signing: 'ad-hoc', goSidecar: false };
 }
 
 function publishApp(staged, destination, scratch, verify) {
@@ -240,9 +248,9 @@ async function main(argv = process.argv.slice(2)) {
     const config = path.join(scratch, 'tauri.conf.json');
     fs.writeFileSync(config, JSON.stringify({
       build: { beforeBuildCommand: '' },
-      bundle: { targets: ['app'], externalBin: [], createUpdaterArtifacts: false, macOS: { signingIdentity: '-' } },
+      bundle: { targets: ['app'], createUpdaterArtifacts: false, macOS: { signingIdentity: '-' } },
     }, null, 2));
-    await run(process.execPath, [path.join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js'), 'build', '--ci', '--config', config, '--target', plan.target, '--bundles', 'app', '--', '--locked'], options);
+    await run(process.execPath, [path.join(root, 'scripts', 'tauri.cjs'), 'build', '--ci', '--config', config, '--target', plan.target, '--bundles', 'app', '--', '--locked'], options);
     verifyApp(plan.builtApp, plan, options);
     const staged = path.join(scratch, APP_NAME);
     await run('/usr/bin/ditto', [plan.builtApp, staged], options);

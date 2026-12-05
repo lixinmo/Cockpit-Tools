@@ -126,6 +126,7 @@ test('build environment preserves shared toolchains but confines Cargo output an
   assert.equal(env.RUSTUP_HOME, original.RUSTUP_HOME);
   assert.equal(env.HOME, original.HOME);
   assert.equal(env.TMPDIR, `${path.join(scratch, 'tmp')}${path.sep}`);
+  assert.equal(env.COCKPIT_CLI_BUNDLE_DIR, path.join(scratch, 'cockpit-cli'));
   assert.equal(env.ELECTRON_SKIP_BINARY_DOWNLOAD, '1');
   for (const key of ['APPLE_ID', 'APPLE_SIGNING_IDENTITY', 'TAURI_SIGNING_PRIVATE_KEY']) assert.ok(!(key in env));
   assert.equal(original.CARGO_TARGET_DIR, '/other-project/target');

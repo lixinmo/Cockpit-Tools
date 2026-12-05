@@ -499,6 +499,8 @@ async fn native_credits_actual_route_refreshed_capacity_keeps_affinity_until_exh
     first.usage_updated_at = Some(chrono::Utc::now().timestamp() - 600);
     let second = account(20.0);
     let mut host = host(Policy::StrictRegular, &[first.clone(), second.clone()]);
+    let profile = tempfile::tempdir().unwrap();
+    host.profile_dir = Some(profile.path().to_owned());
     let caller = scoped_caller(&mut host);
     host.collection_override
         .as_mut()

@@ -4,8 +4,6 @@ use harness_source_items::source_items;
 use std::{env, fs, path::Path};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(cockpit_project_recovery_harness)");
-    println!("cargo:rustc-cfg=cockpit_project_recovery_harness");
     let manifest = env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory");
     let root = Path::new(&manifest).join("../..");
     let out = env::var_os("OUT_DIR").expect("build output directory");
