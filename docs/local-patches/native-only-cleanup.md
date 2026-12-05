@@ -417,3 +417,36 @@ visible window. The previous 166 MiB v1.5.3 bundle was then removed.
 Rust output was observed at 3.8 GiB, npm dependencies at 226 MiB and frontend
 output at 19 MiB. The project build directories, generated Tauri schemas,
 scratch and duplicate bundles were gone after installation.
+
+## Upstream v1.5.9 integration (2026-12-06)
+
+Upstream main advanced 184 commits from `205cd698` to `90423caf` through
+releases v1.5.6–v1.5.9. Merge `c8b16d1d` uses the upstream field-level
+configuration migration for old official members. Existing Credits settings
+survive the migration. The disabled official-authorization path now skips its
+Credits preflight. The active send path checks the actual credential.
+
+Upstream sends requests of at least 20 MiB through its single-dispatch upload
+path. Protected ChatGPT HTTP requests now use that same implementation below
+the threshold. The fork retains its setup-only retries, HTTP dispatch stack
+fix and large-history project recovery. Obsolete fixtures and their Node
+loader were removed with the corresponding upstream tests. Local and manual
+cloud builds use the upstream Rust CLI packaging entry. The Linux cloud job
+runs the current upstream checks in place of the retired parity script.
+
+Local checks passed for the retry contract (18), offline Credits policy (26)
+and five Native integration cases covering identity/dispatch, migration,
+upload replay and compact fallback. A synthetic A→B→A project switch passed
+with 3,500 history entries and both state files over 2 MB.
+
+A desktop restart interrupted release optimization. Packaging resumed with
+the existing frontend and Cargo output. The installed bundle contains the
+App and the upstream CLI, both v1.5.9 and thin x86_64. Strict ad-hoc signature
+verification passed. macOS reported a new process launched from Applications
+with a visible window. The main executable SHA-256 is
+`672515a893f8c87bd7a2cf9c7cd9917fd7e8ffd2f42910be03acd239d3d2682b`.
+
+After launch, the previous 168 MiB v1.5.5 App was removed. Rust intermediates
+were observed at 4.6 GiB, npm dependencies at 225 MiB and frontend output at
+20 MiB. The project build directories, generated schemas and scratch were
+removed. The installed v1.5.9 bundle occupies 204 MiB.
